@@ -15,7 +15,9 @@ scripts/post_unlock_results.json
 scripts/telemetry_results.json
 *.log
 
-# OS artifacts
+# Temporary build & input directories
+inputs/
+usbroot/
 .DS_Store
 Thumbs.db
 desktop.ini
