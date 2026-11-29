@@ -1,200 +1,38 @@
-﻿# make-usbroot.ps1 - regenerate the unlock USB stick root from pinned public
-# inputs. NVIDIA firmware blobs are NOT distributed with this project; this
-# script downloads the pinned public packages, verifies their SHA-256, and
-# regenerates every file the EFI application needs for the chosen GPU family.
+﻿# make-usbroot.ps1 - Generates the UEFI unlock USB root directory from public inputs.
 #
 # Usage:
-#   .\make-usbroot.ps1                     (localhost: detect this machine's GPUs)
-#   .\make-usbroot.ps1 -Family tu10x -Out E:\
-#   .\make-usbroot.ps1 -Family all         (every RTX 20/30/40 family)
-#   .\make-usbroot.ps1 -Family 30,40       (comma list - a mixed 30/40 rig
-#                     needs exactly these two, without dragging Turing assets)
-#   .\make-usbroot.ps1 -UtilsSource run    (pin the nvidia-utils transport:
-#                     auto = local DriverStore (badge mode) -> Arch archive
-#                     -> first-party .run -> CachyOS cache, first that lands;
-#                     arch | run | cachyos | local pins one route)
-#   .\make-usbroot.ps1 -NoInstallPrompt    (skip the post-build install offer)
-#   .\make-usbroot.ps1 -InstallTo D:\      (copy the layout into an existing
-#                     FAT32 partition without asking; the volume must pass the
-#                     same eligibility checks as the probe)
-#   .\make-usbroot.ps1 -AutoRun 10         (arm auto-run at build time: write
-#                     i_know_what_i_am_doing = 10 into \tx.ini - 10s countdown,
-#                     any key aborts; 0 = no wait, loader v2.1.12-rc1+; "off"
-#                     pins the default; explicit value skips the interactive
-#                     ask)
-#   .\make-usbroot.ps1 -Quiet              (write output = quiet into \tx.ini;
-#                     same as the interactive ask, skips it)
-#   .\make-usbroot.ps1 -Ultrafast          (write output = ultrafast into
-#                     \tx.ini; verified-machine speed profile, ask's default
-#                     stays No)
-#   .\make-usbroot.ps1 -LegacyMarkers      (pre-tx.ini layout: write the
-#                     individual marker files instead of \tx.ini - for older
-#                     release binaries; never mix with the ini on one stick)
-#   .\make-usbroot.ps1 -ChainTarget windows
-#                     (pin the chainload handoff, issue #204: 'windows' |
-#                     'ubuntu' | 'systemd' presets, a volume-relative EFI
-#                     path, or 'off'; "" asks the menu - Windows / GRUB /
-#                     systemd-boot / Ubuntu / shim / custom path, default
-#                     no pin)
-#   .\make-usbroot.ps1 -NoMarkerPrompt     (skip the interactive marker ask)
-#
-# At the end of the build an interactive ask offers the confirm-gate choice
-# (issue #259): by default the loader waits 30s for Space/Enter (zero-write
-# abort); the armed marker moves the run decision to build time. The DEFAULT
-# answer keeps the 30s confirm - armed mode is an explicit opt-in, never
-# written silently, and any key during the armed countdown still aborts.
-# Menu scope (debug vs speed): only what a stick-maker can decide for the
-# target WITHOUT symptom evidence, each defaulting to the documented
-# baseline - the armed marker, quiet console, the Windows chain pin and the
-# verified-machine ultrafast profile. Debug/diagnostic markers and exit
-# valves stay FAQ-driven on purpose.
-#
-# After generating the layout the script probes for EXISTING FAT32 partitions
-# it can copy into: an internal (non-USB) disk's non-boot data partition is
-# offered for a persistent install, a USB stick's partition for the same file
-# copy. Nothing on the target is ever overwritten or deleted, no partition is
-# ever created/resized/reformatted, and no NVRAM boot entry is written.
-#
-# -Family (default localhost):
-#   ad102 | ad10x | rtx40 | 40   RTX 40 series (Ada)    - no Windows prerequisites
-#   ga102 | ga10x | rtx30 | 30   RTX 30 series (Ampere) - kmod-verified upstream,
-#                                                     EFI path has no silicon evidence yet
-#   tu10x | rtx20 | 20   RTX 20 series (Turing)       - EXPECTS GSP firmware mode.
-#                        The script WARNS (never blocks) unless EnableGpuFirmware=1
-#                        and nvidia-smi shows a running GSP firmware; the legacy
-#                        driver path TDR-loops on the unlocked card. Building on a
-#                        DIFFERENT machine than the target? Pass -SkipGspCheck.
-#   tu11x | rtx16 | 16   GTX 16 series (TU116/117)    - EXPERIMENTAL, same GSP gate.
-#                        RE-derived route (issue #151): die-keyed TU116 booter
-#                        archive + the TU102 frame table with the park word
-#                        re-anchored (0x7EA4 -> 0x7E9A). NOT field-proven;
-#                        read-back is the only verdict. Not part of -Family all:
-#                        explicit opt-in only.
-#   localhost            enumerate the NVIDIA GPUs in THIS machine and build
-#                        exactly the families found there; throws when no RTX
-#                        20/30/40 card is present. Detection reads the driver's
-#                        bound-device list (Services\nvlddmkm\Enum) first - the
-#                        only registry structure PnP keeps free of card-swap
-#                        residue - so display-class keys orphaned by previously
-#                        removed cards (repair benches) are ignored, not built.
-#   all                  build all three proven 20-40 series families on one
-#                        stick (tu11x excluded - see above). The Turing GSP gate
-#                        runs lenient: still warns when a LOCAL Turing card sits
-#                        in legacy mode, but is silent when this host has no
-#                        Turing adapter at all.
-#   30,40                a comma (or space/semicolon) list builds exactly the
-#                        listed families on one stick - the mixed-generation rig
-#                        form (e.g. a 3060 + 4070 + 4090 box needs 30,40 and
-#                        nothing else; "all" would also drag Turing assets). A
-#                        list runs the Turing GSP gate strict, same as a single
-#                        explicit family. `all` inside a list wins, `localhost`
-#                        inside a list is unioned with the explicit members.
-#                        Long form: ad102,ga102 (or any alias mix).
-#
-# Device id -> family routing, and therefore which families a card needs, is the
-# same table the loader uses (loader/src/main.rs asset_family). A card whose
-# family is not on the stick is skipped at boot with an explicit loader.log line.
-#
-# Requires: PowerShell 5+ and internet access to the pinned URLs.
+#   .\make-usbroot.ps1                     (Detect this machine's GPU family)
+#   .\make-usbroot.ps1 -Family all -Out E:\ (Generate payload for all families to USB drive E:)
+#   .\make-usbroot.ps1 -Family 30 -Out E:\  (Generate payload for RTX 30 series)
+#   .\make-usbroot.ps1 -AutoRun 5          (Configure 5-second automatic boot countdown)
 
 param(
-    # One token or a comma/space/semicolon list (validated below against
-    # $validFamilyTokens - ValidateSet cannot express the list form).
     [string[]]$Family = @("localhost"),
-    # Default to the copies shipped next to this script.
     [string]$AssetsExe = "",
     [string]$BootEfi = "",
     [string]$Out = ".\usbroot",
     [string]$Work = ".\inputs",
-    # Explicit path to the 128 KiB cmp50hx GspRmBoot archive. Optional; the
-    # script otherwise looks next to itself, in the reference checkout, or
-    # downloads the pinned blob.
     [string]$ProvenBlob = "",
-    # Build for another machine: skip the host-side Turing GSP check.
     [switch]$SkipGspCheck,
-    # Which nvidia-utils transport to try: auto (default) tries the LOCAL
-    # DriverStore first (badge mode; most build hosts have the driver
-    # installed), then the download group (Arch archive -> first-party .run
-    # -> CachyOS cache); arch | run | cachyos pins one download route.
-    # Selects the TRANSPORT only - the hash gate is identical for downloads,
-    # and local is badge mode (version pin waived;
-    # docs/gsp-compatibility.md). The offline path always wins regardless:
-    # any ONE exact container file already in the work dir is accepted as
-    # (cached).
     [ValidateSet("auto", "arch", "run", "cachyos", "cachyos4", "local")]
     [string]$UtilsSource = "auto",
-    # Display-class registry key to inspect (override for tests/offline hives).
     [string]$ClassKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}',
-    # PnP's bound-device list for the NVIDIA driver (override for tests/offline
-    # hives). Only devnodes the driver actually bound to this boot appear here.
     [string]$NvServiceEnumKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\nvlddmkm\Enum',
-    # After generating the layout, probe for EXISTING FAT32 partitions to
-    # copy it into: an internal (non-USB) disk's non-boot data partition is
-    # offered for a persistent install (boot it from the one-time boot menu,
-    # no NVRAM entry), a USB stick's partition for the same file copy. The
-    # probe never creates/resizes/reformats partitions, never touches an
-    # ESP/system/boot volume, and never overwrites an existing file.
-    # -NoInstallPrompt skips the interactive offer (scripted runs).
     [switch]$NoInstallPrompt,
-    # Confirm-gate choice at build time (issue #259). "" (default) = the
-    # interactive ask decides, its default answer keeps the loader's 30s
-    # keypress confirm; "off" pins that default non-interactively; a number
-    # 0-30 arms auto-run (writes i_know_what_i_am_doing.txt = the seconds;
-    # 0 = no wait, loader v2.1.12-rc1+). Any explicit value skips the ask.
     [string]$AutoRun = "",
-    # Write tx-quiet.txt (issue #38 quiet console) into the layout. An
-    # explicit marker choice: the whole interactive menu is skipped (a
-    # scripted run), unspecified choices take their documented defaults.
     [switch]$Quiet,
-    # Write tx-ultrafast.txt (verified-machine speed profile) into the
-    # layout; explicit choice, so the whole interactive menu is skipped.
-    # The ask's default stays No: the profile skips the diagnostic stages
-    # that make a FIRST run debuggable (docs/faq.md), so it belongs on
-    # sticks rebuilt for machines already verified over multiple rounds.
     [switch]$Ultrafast,
-    # Pin the chainload target (chain-target.txt, issue #204): "" (default)
-    # asks the menu's y/N for the Windows pin \EFI\Microsoft\Boot\bootmgfw.efi
-    # (interactive runs only - an explicit -AutoRun/-Quiet/-Ultrafast value
-    # skips the whole menu); "off" skips the ask without writing; anything
-    # else must be a volume-relative EFI path (leading '\', no '/', <= 240
-    # chars - the loader's own parse rules) and is written verbatim.
-    # Handoff-shape declaration only: when the pinned path is missing the
-    # loader falls back to the default chain order, and no GPU-behavior
-    # knob is touched.
     [string]$ChainTarget = "",
-    # Write the four config choices into a single \tx.ini (issue #290,
-    # loader 2.1.12-feat-tx-ini+). Default ON. Off (-LegacyMarkers) writes
-    # the individual marker files the pre-ini loaders consume; both shapes
-    # boot identically on a current build, and an ini arm plus its marker
-    # file together is a boot refusal, so never mix them on one stick.
     [switch]$IniConfig = $true,
-    # Legacy layout for pre-tx.ini loaders: write i_know_what_i_am_doing.txt
-    # / tx-quiet.txt / tx-ultrafast.txt / chain-target.txt as individual
-    # files instead of the consolidated tx.ini. Older release binaries
-    # (<= 2.1.12-rc7) only understand this shape.
     [switch]$LegacyMarkers,
-    # Skip the interactive marker ask entirely (scripted runs); explicit
-    # -AutoRun/-Quiet already skip it. Neither arms anything: the default
-    # build is unarmed (AGENTS.deploy.md handoff doctrine).
     [switch]$NoMarkerPrompt,
-    # Non-interactive install target: the ROOT of a FAT32 volume ("D:\").
-    # Must pass the same eligibility checks as the probe (FAT32, room for
-    # the layout, not ESP/system/boot). Implies -NoInstallPrompt for the
-    # rest of the menu.
     [string]$InstallTo = ""
 )
 
-# A bare drive root ("G:\") ends in a backslash, which New-Item -Path rejects
-# with "The path is not of a legal form" on Windows PowerShell 5.1 (the DONE
-# message suggests exactly that form) - issue #195. Keep $Out as "G:\" for the
-# path building below (PathBuf::join turns a bare "G:" into the drive-relative
-# "G:file"), and only create the directories from the trimmed form.
 $mkdirOut = $Out.TrimEnd('\')
 $mkdirWork = $Work.TrimEnd('\')
 
 $ErrorActionPreference = 'Stop'
-# Windows PowerShell 5.1 corrupts large Invoke-WebRequest transfers while the
-# progress UI is active ("unexpected EOF or 0 bytes") - issue #59.
 $ProgressPreference = 'SilentlyContinue'
 
 # Normalize the family aliases (the task is 20/30/40 series, not chip names).

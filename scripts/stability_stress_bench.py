@@ -45,7 +45,6 @@ def run_stability_benchmark(target_duration_s=45):
         size = random.choice(sizes)
         s = stats[dtype_name]
 
-        # CUDA timing
         start_event = torch.cuda.Event(enable_timing=True)
         end_event = torch.cuda.Event(enable_timing=True)
 
@@ -53,7 +52,6 @@ def run_stability_benchmark(target_duration_s=45):
         inst_tflops = 0.0
 
         if op == "GEMM":
-            # Matrix multiply
             dim = min(size, 4096)
             a = torch.randn((dim, dim), dtype=dtype, device=device)
             b = torch.randn((dim, dim), dtype=dtype, device=device)

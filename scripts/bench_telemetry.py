@@ -69,7 +69,6 @@ def run_bench(dtype_name, N=4096, iters=30, warmup=10):
     }
     dt = dt_map[dtype_name]
 
-    # Configure TF32 toggle
     torch.backends.cuda.matmul.allow_tf32 = (dtype_name == "TF32")
     torch.backends.cudnn.allow_tf32 = (dtype_name == "TF32")
 
@@ -78,7 +77,6 @@ def run_bench(dtype_name, N=4096, iters=30, warmup=10):
     a = torch.randn(N, N, device=device, dtype=dt)
     b = torch.randn(N, N, device=device, dtype=dt)
 
-    # Warmup
     for _ in range(warmup):
         _ = a @ b
     torch.cuda.synchronize()
@@ -100,7 +98,6 @@ def run_bench(dtype_name, N=4096, iters=30, warmup=10):
     stop_sampling = True
     th.join(timeout=2)
 
-    # Numerical verification against FP64 reference
     finite = bool(torch.isfinite(c).all().item())
     af = torch.randn(64, 512, device=device, dtype=dt)
     bf = torch.randn(512, 64, device=device, dtype=dt)

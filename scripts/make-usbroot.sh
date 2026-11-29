@@ -1,107 +1,11 @@
 #!/usr/bin/env bash
-# make-usbroot.sh — bash twin of make-usbroot.ps1 (Linux / WSL / Git Bash).
-#
-# Regenerates the unlock USB stick root from pinned public inputs. NVIDIA
-# firmware blobs are NOT distributed with this project; this script downloads
-# the pinned public packages, verifies their SHA-256, and regenerates every
-# file the EFI application needs for the chosen GPU family.
+# make-usbroot.sh — Generates the UEFI unlock USB root directory from public inputs.
 #
 # Usage:
-#   ./make-usbroot.sh                          (localhost: detect this machine's GPUs)
-#   ./make-usbroot.sh --family tu10x --out /media/usb
-#   ./make-usbroot.sh --family all             (every RTX 20/30/40 family)
-#   ./make-usbroot.sh --family 30,40           (comma list - a mixed 30/40 rig
-#                     needs exactly these two, without dragging Turing assets)
-#
-# Options (1:1 with the PowerShell twin's parameters):
-#   --family F        ad102[/ad10x] | ga102[/ga10x] | tu10x | tu11x | all |
-#                     localhost, or a
-#                     comma/semicolon list of those tokens ("30,40"; list =
-#                     exact set to build, the mixed-generation rig form)
-#                     (aliases rtx40/40, rtx30/30, rtx20/20, rtx16/16;
-#                     default localhost)
-#                     localhost = enumerate the NVIDIA GPUs in THIS machine
-#                     (nvidia-smi, else lspci) and build exactly the families
-#                     found there; dies when no RTX 20/30/40/16 card is present.
-#                     all = build all three 20-40 series families on one stick
-#                     (tu11x excluded - explicit opt-in only).
-#                     `all` anywhere wins; `localhost` inside a list is unioned
-#                     with the explicit members; a list runs the Turing GSP gate
-#                     strict, same as a single explicit family.
-#   --out DIR         output root (default ./usbroot)
-#   --work DIR        download/verify work dir (default ./inputs)
-#   --assets PATH     assets pipeline binary. Resolution order: this flag /
-#                     $ASSETS_BIN, then 'assets-x86_64-linux' or 'assets' next
-#                     to this script (release zip), then an automatic
-#                     `cargo build -p assets` in the enclosing repo checkout.
-#   --boot-efi PATH   BOOTX64.EFI to place on the stick (default: next to script)
-#   --proven-blob P   explicit 128 KiB cmp50hx GspRmBoot archive (tu10x only)
-#   --utils-source S  nvidia-utils transport: auto (default: local driver
-#                     firmware (badge mode) -> Arch archive -> first-party
-#                     .run -> CachyOS cache, first that lands) or arch | run |
-#                     cachyos | local to pin one route. Hash gate identical
-#                     for downloads; local is badge mode. The resolved route
-#                     (badge vs pinned), the driver version where parseable,
-#                     and the staged GSP ELF SHA-256s are printed loudly at
-#                     build time and recorded in nvuu-stick.json fw_source
-#                     (issue #263) - once a stage is on an ESP, "badge or
-#                     pinned?" must stay answerable.
-#   --skip-gsp-check  build for another machine: skip the host Turing GSP check
-#   --no-install-prompt  skip the post-build install-target offer
-#   --install-to MP   copy the layout into an EXISTING mounted FAT32 partition
-#                     without asking (same eligibility checks as the probe)
-#   --auto-run S      arm auto-run at build time (issue #259): write
-#                     i_know_what_i_am_doing.txt = S seconds countdown, any
-#                     key aborts; 0 = no wait, loader v2.1.12-rc1+; "off"
-#                     pins the default; explicit value skips the interactive ask
-#   --quiet           write tx-quiet.txt (quiet console) into the layout;
-#                     same as the interactive ask, skips it
-#   --ultrafast       write tx-ultrafast.txt (verified-machine speed profile,
-#                     ask's default stays No)
-#   --chain-target P  pin the chainload handoff (chain-target.txt, issue
-#                     #204): P = 'windows' | 'ubuntu' | 'systemd' preset,
-#                     a volume-relative EFI path (leading '\', <= 240 chars)
-#                     or "off"; "" asks the menu - Windows / GRUB /
-#                     systemd-boot / Ubuntu / shim / custom path, default
-#                     no pin
-#   --legacy-markers  pre-tx.ini layout: individual marker files instead of
-#                     the consolidated \tx.ini (older release binaries;
-#                     never mix with the ini on one stick)
-#   --no-marker-prompt  skip the interactive marker ask
-#   -h | --help       this text
-#
-# Family notes (same as make-usbroot.ps1):
-#   ad102[/ad10x]  RTX 40 series (Ada)  - no host prerequisites
-#   ga102[/ga10x]  RTX 30 series (Ampere) - kmod-verified upstream, no silicon
-#                                         evidence for this EFI path yet
-#   tu10x  RTX 20 series (Turing)       - REQUIRES GSP-RM firmware mode on the
-#                     TARGET machine; the legacy path TDR-loops on the
-#                     unlocked card. On Linux the proprietary driver 545+
-#                     runs GSP-RM by default on Turing and newer (no
-#                     EnableGpuFirmware-style switch exists or is needed).
-#                     The host gate therefore warns (never blocks) when
-#                     nvidia-smi reports the GSP firmware N/A - driver too
-#                     old, or NVreg_EnableGpuFirmware=0 forced in a modprobe
-#                     config. Building for a DIFFERENT machine? Pass
-#                     --skip-gsp-check.
-#   tu11x  GTX 16 series (TU116/117)    - EXPERIMENTAL, same GSP gate.
-#                     RE-derived route (issue #151): die-keyed TU116 booter
-#                     archive + the TU102 frame table with the park word
-#                     re-anchored (0x7EA4 -> 0x7E9A). NOT field-proven;
-#                     read-back is the only verdict. Not part of --family all.
-#   all    tu10x + ga102 + ad102 payloads on one stick. The Turing GSP gate
-#                     runs in lenient mode: still warns when a LOCAL Turing
-#                     card sits in legacy mode, but is silent when this host
-#                     has no Turing adapter at all.
-#
-# RTD3 notice (issue #9): when the HOST runs with runtime D3 enabled
-# (DynamicPowerManagement 0x02/0x03), the script prints a loud warning -
-# RTD3 parks the GPU in D3cold when idle and D3cold ERASES the volatile
-# unlock after handoff (green loader.log, no gain in the OS). See the
-# README section "Linux note: runtime D3".
-#
-# Requires: bash 4+, GNU stat/sha256sum/date, curl or wget, internet access
-# to the pinned URLs. macOS is not supported (GNU stat/date dependency).
+#   ./make-usbroot.sh                          (Detect this machine's GPU family)
+#   ./make-usbroot.sh --family all --out /media/usb  (Generate payload for all families)
+#   ./make-usbroot.sh --family 30 --out /media/usb   (Generate payload for RTX 30 series)
+#   ./make-usbroot.sh --auto-run 5             (Configure 5-second automatic boot countdown)
 
 set -euo pipefail
 
@@ -112,21 +16,8 @@ ASSETS_BIN="${ASSETS_BIN:-}"
 BOOT_EFI=""
 PROVEN_BLOB=""
 SKIP_GSP_CHECK=0
-# Post-build install offer (see the PowerShell twin's data-safety contract):
-# probe EXISTING FAT32 partitions and offer to copy the layout into one.
 NO_INSTALL_PROMPT=0
 INSTALL_TO=""
-# Confirm-gate choice at build time (issue #259). "" = the interactive ask
-# decides (its default keeps the loader's 30s keypress confirm); "off" pins
-# that default non-interactively; 0-30 arms auto-run (i_know_what_i_am_doing
-# = the seconds in \tx.ini; 0 = no wait, loader v2.1.12-rc1+). QUIET writes
-# output = quiet, ULTRAFAST=1 writes output = ultrafast (verified-machine
-# speed profile), and CHAIN_TARGET pins the handoff ("" = ask the menu's y/N
-# for the Windows pin, "off" = skip, otherwise a volume-relative EFI path,
-# issue #204). LEGACY_MARKERS=1 writes the individual pre-tx.ini marker
-# files instead of the consolidated \tx.ini - the two shapes must never mix
-# on one stick (an ini arm plus its marker file is a boot refusal).
-# A normal build stays UNARMED (AGENTS.deploy.md handoff doctrine).
 AUTO_RUN=""
 QUIET=0
 ULTRAFAST=0

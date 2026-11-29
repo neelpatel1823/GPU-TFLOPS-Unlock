@@ -1,18 +1,4 @@
-﻿# enable-turing-unlock.ps1 — pre-boot registry companion for the
-# nv-uefi-unlocker Turing (TU10x) track.
-#
-# The Windows Turing driver only accepts a pre-OS FEAT unlock
-# (FEAT_PLM open + SS0=0x88888888/SS1=0x8) when running in GSP-RM
-# firmware mode (EnableGpuFirmware=1). Ada/40-series does not need
-# this (verified: our M4 closed with no registry change), but Turing
-# legacy init TDR-loops on the open PLM. Run this ONCE as admin,
-# then RESTART (a full restart re-enumerates PCI; resume-from-hibernate
-# restores the driver WITHOUT re-initialization, so the setting would
-# not take effect and a stale-driver session would TDR on the
-# unlocked card).
-#
-# Usage:  powershell -ExecutionPolicy Bypass -File .\enable-turing-unlock.ps1
-#         add -Remove to revert to the stock driver mode.
+﻿# Enables GSP Firmware Mode for NVIDIA Turing GPUs (RTX 20 / GTX 16 series)
 
 param(
     [switch]$Remove
@@ -21,9 +7,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $Class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
 
-# Turing PCI device-id ranges (adapter family we ship tu10x assets for):
-# 0x1E02..0x1FFF (TU102/TU104/TU106/TU116, incl. 16-series) and
-# 0x2182..0x21D1 (TU116/TU117 desktop+mobile: 1650 SUPER 2187, 1630, 1650 Mobile).
 function Test-TuringDevId([string]$MatchingDeviceId) {
     if ($MatchingDeviceId -notmatch '(?i)ven_10de&dev_([0-9a-f]{4})') { return $false }
     $dev = [Convert]::ToInt32($Matches[1], 16)

@@ -56,7 +56,6 @@ def main():
     print(f"PyTorch: {torch.__version__} | CUDA: {torch.version.cuda}")
     print("=" * 80)
 
-    # Load baseline if available
     baseline_data = {}
     has_baseline = os.path.exists(BASELINE_JSON)
     if has_baseline:
@@ -95,7 +94,6 @@ def main():
         for idx, (M, N, K) in enumerate(sizes):
             res = benchmark_gemm(dtype, M, N, K)
             current_results["benchmarks"][dtype_name].append(res)
-
             curr_tf = res["tflops"]
 
             if has_baseline:
@@ -113,7 +111,6 @@ def main():
 
     print("-" * 80)
     
-    # Save results
     save_path = POST_JSON if has_baseline else BASELINE_JSON
     with open(save_path, "w") as f:
         json.dump(current_results, f, indent=2)

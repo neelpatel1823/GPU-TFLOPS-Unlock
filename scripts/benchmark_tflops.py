@@ -9,12 +9,10 @@ def benchmark_gemm(dtype, M, N, K, warmup=15, iterations=50):
     a = torch.randn(M, K, dtype=dtype, device=device)
     b = torch.randn(K, N, dtype=dtype, device=device)
 
-    # Warmup
     for _ in range(warmup):
         c = torch.matmul(a, b)
     torch.cuda.synchronize()
 
-    # Benchmark using CUDA Events
     start_event = torch.cuda.Event(enable_timing=True)
     end_event = torch.cuda.Event(enable_timing=True)
 

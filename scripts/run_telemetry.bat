@@ -8,7 +8,6 @@ echo   Measures TFLOPS, Core Clocks (MHz) and Power (Watts)
 echo ========================================================
 echo.
 
-:: 1. Search for Python executable
 set "PYTHON_CMD="
 
 if exist "%~dp0..\..\benchmark_env\Scripts\python.exe" (
@@ -47,7 +46,6 @@ if "%PYTHON_CMD%"=="" (
     exit /b 1
 )
 
-:: 2. Verify PyTorch is installed
 "%PYTHON_CMD%" -c "import torch" >nul 2>&1
 if errorlevel 1 (
     echo [INFO] PyTorch is not yet installed in your Python environment.
@@ -61,7 +59,6 @@ if errorlevel 1 (
     )
 )
 
-:: 3. Run telemetry benchmark
 echo [INFO] Running telemetry benchmark with GPU power and clock monitoring...
 echo.
 "%PYTHON_CMD%" "%~dp0bench_telemetry.py"
