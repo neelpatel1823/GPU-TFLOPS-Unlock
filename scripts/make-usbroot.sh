@@ -10,14 +10,24 @@
 #   ./make-usbroot.sh                          (localhost: detect this machine's GPUs)
 #   ./make-usbroot.sh --family tu10x --out /media/usb
 #   ./make-usbroot.sh --family all             (every RTX 20/30/40 family)
+#   ./make-usbroot.sh --family 30,40           (comma list - a mixed 30/40 rig
+#                     needs exactly these two, without dragging Turing assets)
 #
 # Options (1:1 with the PowerShell twin's parameters):
-#   --family F        ad102 | ga102 | tu10x | all | localhost
-#                     (aliases rtx40/40, rtx30/30, rtx20/20; default localhost)
+#   --family F        ad102[/ad10x] | ga102[/ga10x] | tu10x | tu11x | all |
+#                     localhost, or a
+#                     comma/semicolon list of those tokens ("30,40"; list =
+#                     exact set to build, the mixed-generation rig form)
+#                     (aliases rtx40/40, rtx30/30, rtx20/20, rtx16/16;
+#                     default localhost)
 #                     localhost = enumerate the NVIDIA GPUs in THIS machine
 #                     (nvidia-smi, else lspci) and build exactly the families
-#                     found there; dies when no RTX 20/30/40 card is present.
-#                     all = build all three 20-40 series families on one stick.
+#                     found there; dies when no RTX 20/30/40/16 card is present.
+#                     all = build all three 20-40 series families on one stick
+#                     (tu11x excluded - explicit opt-in only).
+#                     `all` anywhere wins; `localhost` inside a list is unioned
+#                     with the explicit members; a list runs the Turing GSP gate
+#                     strict, same as a single explicit family.
 #   --out DIR         output root (default ./usbroot)
 #   --work DIR        download/verify work dir (default ./inputs)
 #   --assets PATH     assets pipeline binary. Resolution order: this flag /
@@ -30,15 +40,41 @@
 #                     firmware (badge mode) -> Arch archive -> first-party
 #                     .run -> CachyOS cache, first that lands) or arch | run |
 #                     cachyos | local to pin one route. Hash gate identical
-#                     for downloads; local is badge mode.
+#                     for downloads; local is badge mode. The resolved route
+#                     (badge vs pinned), the driver version where parseable,
+#                     and the staged GSP ELF SHA-256s are printed loudly at
+#                     build time and recorded in nvuu-stick.json fw_source
+#                     (issue #263) - once a stage is on an ESP, "badge or
+#                     pinned?" must stay answerable.
 #   --skip-gsp-check  build for another machine: skip the host Turing GSP check
+#   --no-install-prompt  skip the post-build install-target offer
+#   --install-to MP   copy the layout into an EXISTING mounted FAT32 partition
+#                     without asking (same eligibility checks as the probe)
+#   --auto-run S      arm auto-run at build time (issue #259): write
+#                     i_know_what_i_am_doing.txt = S seconds countdown, any
+#                     key aborts; 0 = no wait, loader v2.1.12-rc1+; "off"
+#                     pins the default; explicit value skips the interactive ask
+#   --quiet           write tx-quiet.txt (quiet console) into the layout;
+#                     same as the interactive ask, skips it
+#   --ultrafast       write tx-ultrafast.txt (verified-machine speed profile,
+#                     ask's default stays No)
+#   --chain-target P  pin the chainload handoff (chain-target.txt, issue
+#                     #204): P = 'windows' | 'ubuntu' | 'systemd' preset,
+#                     a volume-relative EFI path (leading '\', <= 240 chars)
+#                     or "off"; "" asks the menu - Windows / GRUB /
+#                     systemd-boot / Ubuntu / shim / custom path, default
+#                     no pin
+#   --legacy-markers  pre-tx.ini layout: individual marker files instead of
+#                     the consolidated \tx.ini (older release binaries;
+#                     never mix with the ini on one stick)
+#   --no-marker-prompt  skip the interactive marker ask
 #   -h | --help       this text
 #
 # Family notes (same as make-usbroot.ps1):
-#   ad102  RTX 40 series (Ada)          - no host prerequisites
-#   ga102  RTX 30 series (Ampere)       - kmod-verified upstream, no silicon
+#   ad102[/ad10x]  RTX 40 series (Ada)  - no host prerequisites
+#   ga102[/ga10x]  RTX 30 series (Ampere) - kmod-verified upstream, no silicon
 #                                         evidence for this EFI path yet
-#   tu10x  RTX 20 / 16 series (Turing)  - REQUIRES GSP-RM firmware mode on the
+#   tu10x  RTX 20 series (Turing)       - REQUIRES GSP-RM firmware mode on the
 #                     TARGET machine; the legacy path TDR-loops on the
 #                     unlocked card. On Linux the proprietary driver 545+
 #                     runs GSP-RM by default on Turing and newer (no
@@ -48,6 +84,11 @@
 #                     old, or NVreg_EnableGpuFirmware=0 forced in a modprobe
 #                     config. Building for a DIFFERENT machine? Pass
 #                     --skip-gsp-check.
+#   tu11x  GTX 16 series (TU116/117)    - EXPERIMENTAL, same GSP gate.
+#                     RE-derived route (issue #151): die-keyed TU116 booter
+#                     archive + the TU102 frame table with the park word
+#                     re-anchored (0x7EA4 -> 0x7E9A). NOT field-proven;
+#                     read-back is the only verdict. Not part of --family all.
 #   all    tu10x + ga102 + ad102 payloads on one stick. The Turing GSP gate
 #                     runs in lenient mode: still warns when a LOCAL Turing
 #                     card sits in legacy mode, but is silent when this host
@@ -71,6 +112,29 @@ ASSETS_BIN="${ASSETS_BIN:-}"
 BOOT_EFI=""
 PROVEN_BLOB=""
 SKIP_GSP_CHECK=0
+# Post-build install offer (see the PowerShell twin's data-safety contract):
+# probe EXISTING FAT32 partitions and offer to copy the layout into one.
+NO_INSTALL_PROMPT=0
+INSTALL_TO=""
+# Confirm-gate choice at build time (issue #259). "" = the interactive ask
+# decides (its default keeps the loader's 30s keypress confirm); "off" pins
+# that default non-interactively; 0-30 arms auto-run (i_know_what_i_am_doing
+# = the seconds in \tx.ini; 0 = no wait, loader v2.1.12-rc1+). QUIET writes
+# output = quiet, ULTRAFAST=1 writes output = ultrafast (verified-machine
+# speed profile), and CHAIN_TARGET pins the handoff ("" = ask the menu's y/N
+# for the Windows pin, "off" = skip, otherwise a volume-relative EFI path,
+# issue #204). LEGACY_MARKERS=1 writes the individual pre-tx.ini marker
+# files instead of the consolidated \tx.ini - the two shapes must never mix
+# on one stick (an ini arm plus its marker file is a boot refusal).
+# A normal build stays UNARMED (AGENTS.deploy.md handoff doctrine).
+AUTO_RUN=""
+QUIET=0
+ULTRAFAST=0
+CHAIN_TARGET=""
+NO_MARKER_PROMPT=0
+LEGACY_MARKERS=0
+USE_INI=1
+INI_LINES=()
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # Windows-hosted bash (Git Bash/MSYS) can run .exe pipelines, not Linux ELF;
@@ -86,6 +150,28 @@ usage() {
 
 log() { printf '%s\n' "$*"; }
 logerr() { printf '%s\n' "$*" >&2; }
+
+# tty-gated colors (NO_COLOR honored; plain text when piped)
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_G=$'\033[32m'; C_Y=$'\033[33m'; C_R=$'\033[31m'; C_C=$'\033[36m'; C_0=$'\033[0m'
+else
+    C_G=''; C_Y=''; C_R=''; C_C=''; C_0=''
+fi
+# Tagged stage lines color ONLY the [tag], not the content (2026-11-20,
+# user preference - matches the PowerShell twin).
+lok()  { printf '%s\n' "${C_G}[ok]${C_0} $*"; }
+# NB the two local declarations must be SEPARATE statements: in a single
+# `local a=x b=$a` bash expands every argument word before assigning any,
+# so the self-reference dies under `set -u` ("a: unbound variable").
+lwarn(){ local line="$*"; local tag="${line%% *}"; if [ "${line:0:1}" = "[" ] && [ "${tag:0:1}" = "[" ] && [ "${tag: -1}" = "]" ]; then
+    printf '%s\n' "${C_Y}${tag}${C_0} ${line#* }" >&2; else printf '%s\n' "${C_Y}${line}${C_0}" >&2; fi; }
+lstep(){ local line="$1"; local tag="${line%% *}"; if [ "${line:0:1}" = "[" ] && [ "${tag:0:1}" = "[" ] && [ "${tag: -1}" = "]" ]; then
+    printf '%s\n' "${C_C}${tag}${C_0} ${line#* }"; else printf '%s\n' "${C_C}${line}${C_0}"; fi; }
+# JSON string-or-null for the fw_source manifest record (issue #263): every
+# value interpolated into nvuu-stick.json comes from a fixed route id, a
+# version token or a sha256 - no free-form user input - so plain quoting
+# suffices; an unset value becomes null instead of "".
+json_str() { if [ -n "${1:-}" ]; then printf '"%s"' "$1"; else printf 'null'; fi; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -179,6 +265,17 @@ while [ $# -gt 0 ]; do
         --utils-source)    UTILS_SOURCE="${2:?missing value for $1}"; shift 2 ;;
         --utils-source=*)  UTILS_SOURCE="${1#*=}"; shift ;;
         --skip-gsp-check)  SKIP_GSP_CHECK=1; shift ;;
+        --no-install-prompt) NO_INSTALL_PROMPT=1; shift ;;
+        --install-to)      INSTALL_TO="${2:?missing value for $1}"; shift 2 ;;
+        --install-to=*)    INSTALL_TO="${1#*=}"; shift ;;
+        --auto-run)        AUTO_RUN="${2:?missing value for $1}"; shift 2 ;;
+        --auto-run=*)      AUTO_RUN="${1#*=}"; shift ;;
+        --quiet)           QUIET=1; shift ;;
+        --ultrafast)       ULTRAFAST=1; shift ;;
+        --chain-target)    CHAIN_TARGET="${2:?missing value for $1}"; shift 2 ;;
+        --chain-target=*)  CHAIN_TARGET="${1#*=}"; shift ;;
+        --legacy-markers)  LEGACY_MARKERS=1; USE_INI=0; shift ;;
+        --no-marker-prompt) NO_MARKER_PROMPT=1; shift ;;
         -h|--help)         usage ;;
         *) die "unknown option: $1 (see --help)" ;;
     esac
@@ -189,7 +286,12 @@ FAMILY="${FAMILY,,}"
 # ---------- device id -> build family (same ranges as loader/src/main.rs) ----------
 family_of_dev() { # $1 = device id accepted by $(( )); echoes family or nothing
     local dv=$(( "$1" ))
-    if   (( dv >= 0x1E02 && dv <= 0x1FFF )) || (( dv >= 0x2182 && dv <= 0x21D1 )); then echo "tu10x"
+    # Same split as the PowerShell twin's Get-UnlockFamily: tu10x is the
+    # TU102/TU104/TU106 desktop range; 0x1F81..0x1FFF (TU116) and
+    # 0x2182..0x21D1 (mobile TU117 + 21xx variants) are the 16-series ->
+    # tu11x route (RE-derived, issue #151). Family 20 never produces tu11x.
+    if   (( dv >= 0x1E02 && dv <= 0x1F80 )); then echo "tu10x"
+    elif (( dv >= 0x1F81 && dv <= 0x1FFF )) || (( dv >= 0x2182 && dv <= 0x21D1 )); then echo "tu11x"
     elif (( dv >= 0x2200 && dv <= 0x22FF )) || (( dv >= 0x2400 && dv <= 0x25FF )); then echo "ga102"
     elif (( dv >= 0x2600 && dv <= 0x28FF )); then echo "ad102"
     fi
@@ -197,7 +299,7 @@ family_of_dev() { # $1 = device id accepted by $(( )); echoes family or nothing
 
 # ---------- localhost: enumerate THIS machine's NVIDIA GPUs ----------
 detect_local_families() { # echoes the build families found here, one per line
-    local rows="" dev fam line name has_tu=0 has_ga=0 has_ad=0
+    local rows="" dev fam line name has_tu=0 has_tu11=0 has_ga=0 has_ad=0
     if have nvidia-smi; then
         # pci.device_id prints device+vendor concatenated ("0x1F0710DE"):
         # strip 0x, keep the FIRST 4 hex digits (the device id).
@@ -222,50 +324,87 @@ detect_local_families() { # echoes the build families found here, one per line
         [ -n "$dev" ] || continue
         fam="$(family_of_dev "0x$dev")"
         if [ -z "$fam" ]; then
-            logerr "[localhost] 10de:$dev - outside RTX 20/30/40 series, ignoring (${name:-unknown device})"
+            lwarn "[localhost] 10de:$dev - outside RTX 20/30/40 series, ignoring (${name:-unknown device})"
             continue
         fi
         # Human-readable lines go to stderr: this function's stdout IS the
         # family list consumed by the caller.
-        logerr "[localhost] 10de:$dev -> $fam (${name:-unknown device})"
+        lstep "[localhost] 10de:$dev -> $fam (${name:-unknown device})"
         case "$fam" in
             tu10x) has_tu=1 ;;
+            tu11x) has_tu11=1 ;;
             ga102) has_ga=1 ;;
             ad102) has_ad=1 ;;
         esac
     done <<< "$rows"
     [ "$has_tu" -eq 1 ] && echo "tu10x"
+    [ "$has_tu11" -eq 1 ] && echo "tu11x"
     [ "$has_ga" -eq 1 ] && echo "ga102"
     [ "$has_ad" -eq 1 ] && echo "ad102"
     return 0
 }
 
 # ---------- resolve the family argument into a build list ----------
+# --family takes one token or a comma/semicolon/space list ("30,40"); the list
+# is the mixed-generation rig form. `all` anywhere wins; `localhost` inside a
+# list is unioned with the explicit members. Alias normalization per token, then
+# a canonical build order (same table the loader routes cards with).
 GATE_STRICT=1
 FAMILIES=()
-case "$FAMILY" in
-    ad102|rtx40|40) FAMILIES=(ad102) ;;
-    ga102|rtx30|30) FAMILIES=(ga102) ;;
-    tu10x|rtx20|20) FAMILIES=(tu10x) ;;
-    all)
-        # One stick with every 20-40 series family. May target a machine
-        # other than this one, so the Turing GSP gate runs lenient below.
-        FAMILIES=(tu10x ga102 ad102)
-        GATE_STRICT=0
-        ;;
-    localhost)
+WANT_ALL=0
+WANT_LOCAL=0
+WANTED=()
+IFS=',; ' read -r -a _fam_tokens <<< "$FAMILY"
+for _tok in "${_fam_tokens[@]}"; do
+    [ -n "$_tok" ] || continue
+    _tok="${_tok,,}"
+    case "$_tok" in
+        ad102|ad10x|rtx40|40) _fam=ad102 ;;
+        ga102|ga10x|rtx30|30) _fam=ga102 ;;
+        tu10x|rtx20|20) _fam=tu10x ;;
+        tu11x|rtx16|16) _fam=tu11x ;;
+        all) WANT_ALL=1; continue ;;
+        localhost) WANT_LOCAL=1; continue ;;
+        *) die "unknown family: '$_tok' (ad102 | ad10x | ga102 | ga10x | tu10x | tu11x | all | localhost, or a comma list such as 30,40)" ;;
+    esac
+    case " ${WANTED[*]-} " in *" $_fam "*) ;; *) WANTED+=("$_fam") ;; esac
+done
+if [ "${#WANTED[@]}" -eq 0 ] && [ "$WANT_ALL" -eq 0 ] && [ "$WANT_LOCAL" -eq 0 ]; then
+    WANT_LOCAL=1
+fi
+if [ "$WANT_ALL" -eq 1 ]; then
+    # One stick with every 20-40 series family. May target a machine
+    # other than this one, so the Turing GSP gate runs lenient below.
+    FAMILIES=(tu10x ga102 ad102)
+    GATE_STRICT=0
+else
+    if [ "$WANT_LOCAL" -eq 1 ]; then
+        _detected=()
         while IFS= read -r fam; do
-            FAMILIES+=("$fam")
+            _detected+=("$fam")
         done < <(detect_local_families)
-        if [ "${#FAMILIES[@]}" -eq 0 ]; then
-            die "localhost: no supported NVIDIA adapter (RTX 20/30/40 series) found on
-this machine. Use an explicit --family (ad102 | ga102 | tu10x) or --family all."
+        if [ "${#_detected[@]}" -eq 0 ]; then
+            if [ "${#WANTED[@]}" -eq 0 ]; then
+                die "localhost: no supported NVIDIA adapter (RTX 20/30/40/16 series) found on
+this machine. Use an explicit --family (ad102 | ga102 | tu10x | tu11x) or --family all."
+            fi
+            log "[localhost] no local supported adapter - using the explicit list only"
         fi
-        log "[localhost] building for: ${FAMILIES[*]}"
+        for fam in "${_detected[@]}"; do
+            case " ${WANTED[*]-} " in *" $fam "*) ;; *) WANTED+=("$fam") ;; esac
+        done
+        lstep "[localhost] building for: ${WANTED[*]-}"
         log "[localhost] full platform snapshot (board/BIOS/VBIOS/driver + advisories): python3 tools/diag-unlock.py --inventory"
-        ;;
-    *) die "unknown family: $FAMILY (ad102 | ga102 | tu10x | all | localhost)" ;;
-esac
+        if [ "${#WANTED[@]}" -lt 3 ]; then
+            log "[localhost] NOTE: this stick will only carry ${WANTED[*]-} assets. Cards from other generations in the TARGET machine (e.g. a mixed 30/40-series rig) will be skipped at boot. For a multi-generation machine use the comma list (30,40) or --family all"
+        fi
+    elif [ "${#WANTED[@]}" -gt 1 ]; then
+        log "[family] explicit list - building: ${WANTED[*]}"
+    fi
+    for fam in tu10x tu11x ga102 ad102; do
+        case " ${WANTED[*]-} " in *" $fam "*) FAMILIES+=("$fam") ;; esac
+    done
+fi
 
 # ---------- tools ----------
 have stat || die "stat not found"
@@ -314,23 +453,47 @@ assets_run() {
     "$ASSETS_BIN" "$@" || die "assets $1 failed"
 }
 
-# ---------- RTD3 host notice (issue #9) ----------
+# ---------- RTD3 host notice (issue #9, narrowed 2026-11-20 per #266) ----------
+# The rail-off wipe needs (laptop chassis) AND (runtime D3 enabled) AND (no
+# display active on the dGPU) - the #37/#171/#262/#266 hybrid signature. A
+# desktop never gets the loud box; a display-active card is kept awake by
+# the display itself. GCOFF stops happening under the fix either way, and
+# idle power rises - that is the price of keeping the unlock
+# (faq #relock-winrtd3 / #linux).
 rtd3_notice() {
     [ -r /proc/driver/nvidia/params ] || return 0
-    local v
+    local v laptop=0 disp_active=0 ngpu=0
     v="$(grep -E '^DynamicPowerManagement:' /proc/driver/nvidia/params | head -n1 | awk '{print $2}' || true)"
+    if [ -r /sys/class/dmi/id/chassis_type ]; then
+        case "$(cat /sys/class/dmi/id/chassis_type 2>/dev/null)" in
+            8|9|10|14) laptop=1 ;;
+        esac
+    fi
+    if have nvidia-smi; then
+        while IFS=, read -r disp _rest; do
+            ngpu=$((ngpu + 1))
+            [ "${disp// /}" = "Enabled" ] && disp_active=$((disp_active + 1))
+        done < <(nvidia-smi --query-gpu=display_active --format=csv,noheader 2>/dev/null || true)
+    fi
     case "${v,,}" in
+        0x00|0x0|0)
+            [ "$laptop" = 1 ] && lok "[rtd3] runtime D3 suppressed (DynamicPowerManagement=$v) - the unlock-retaining shape"
+            return 0 ;;
         0x02|0x2|2|0x03|0x3|3)
-            log "[rtd3] WARNING: this host runs the NVIDIA driver with runtime D3 enabled"
-            log "[rtd3]        (DynamicPowerManagement=$v). RTD3 parks the GPU in D3cold when"
-            log "[rtd3]        idle, and D3cold ERASES the volatile unlock after handoff"
-            log "[rtd3]        (issue #9): green loader.log, no gain in the OS."
-            log "[rtd3]        Fix, then reboot:"
-            log "[rtd3]          echo 'options nvidia NVreg_DynamicPowerManagement=0x00' | \\"
-            log "[rtd3]            sudo tee /etc/modprobe.d/nvidia-runtimepm.conf"
-            log "[rtd3]          sudo update-initramfs -u   # Fedora/RHEL: sudo dracut -f"
-            log "[rtd3]        (reuse the distro file's basename so it shadows it; verify with:"
-            log "[rtd3]         modprobe -c | grep -i DynamicPowerManagement)"
+            if [ "$laptop" = 0 ]; then
+                lwarn "[rtd3] runtime D3 enabled (DynamicPowerManagement=$v) on a desktop chassis - idle park is unlikely, leaving it as is"
+                return 0
+            fi
+            if [ "$disp_active" -gt 0 ]; then
+                lwarn "[rtd3] runtime D3 enabled, but a display is active on the dGPU ($disp_active/$ngpu) - the card is kept awake; risk low while outputs stay on the card"
+                return 0
+            fi
+            printf '%s\n' "${C_Y}[rtd3] WARNING: laptop + hybrid output + runtime D3 enabled (DynamicPowerManagement=$v)${C_0}"
+            lwarn "[rtd3] RTD3 parks the dGPU in D3cold when idle, and D3cold ERASES the volatile unlock after handoff - the #37/#171/#262/#266 signature (green loader.log, no gain in the OS)"
+            printf '%s\n' "${C_R}[rtd3] FIX NOW, then reboot and re-run this maker:${C_0}"
+            printf '%s\n' "${C_G}[rtd3]   sudo tools/disable-rtd3.sh${C_0}"
+            log   "[rtd3]   (or manually: echo 'options nvidia NVreg_DynamicPowerManagement=0x00' | sudo tee /etc/modprobe.d/nvidia-runtimepm.conf; sudo update-initramfs -u  # Fedora/RHEL: dracut -f)"
+            log   "[rtd3]   alternative: switch the BIOS/MUX to dGPU-direct. Details: docs/faq.md#relock-winrtd3 / #linux"
             ;;
     esac
 }
@@ -446,10 +609,35 @@ means the driver is too old or NVreg_EnableGpuFirmware=0 is forced somewhere
 
 # ---------- main ----------
 resolve_assets
-if [ -z "$BOOT_EFI" ]; then BOOT_EFI="$SCRIPT_DIR/BOOTX64.EFI"; fi
-[ -f "$BOOT_EFI" ] || die "BOOTX64.EFI not found: $BOOT_EFI
+# BOOTX64.EFI ships in two layouts: flat next to this script (repo release/,
+# standalone loader copies) and under EFI/BOOT (the release zip since 2.1.12
+# - issue #270: the zip's maker must run as-is per the README). Probe both.
+if [ -z "$BOOT_EFI" ]; then
+    for cand in "$SCRIPT_DIR/BOOTX64.EFI" "$SCRIPT_DIR/EFI/BOOT/BOOTX64.EFI"; do
+        [ -f "$cand" ] && { BOOT_EFI="$cand"; break; }
+    done
+fi
+[ -f "$BOOT_EFI" ] || die "BOOTX64.EFI not found (tried $SCRIPT_DIR/BOOTX64.EFI and $SCRIPT_DIR/EFI/BOOT/BOOTX64.EFI)
 Build it from the repo (see README: 'cargo efi-tx' gated transaction build)
 or pass --boot-efi."
+log "[assets] loader: $BOOT_EFI"
+
+# Staleness guard (2026-11-20): the default resolution points at the
+# release/ copies, which only change when the release packaging refreshes
+# them - a repo checkout that just built has NEWER binaries under target/.
+# Warn (do not auto-switch: the release/ copies are the shipped, field-tested
+# set) and name the flags. Compares the RESOLVED binary whichever way it was
+# resolved - the default bundled-copies case is the primary documented one
+# (the earlier SCRIPT_DIR-prefix exclusion skipped exactly that, PR #272).
+repo_root="$(cd "$SCRIPT_DIR/.." && pwd)"
+t_assets="$repo_root/target/release/assets"
+t_efi="$repo_root/target/x86_64-unknown-uefi/release/loader.efi"
+if [ -x "$t_assets" ] && [ "$t_assets" -nt "$ASSETS_BIN" ]; then
+    lwarn "[stale] target/release/assets is NEWER than $ASSETS_BIN - you are about to run an older assets build. Re-run with: --assets $t_assets"
+fi
+if [ -f "$t_efi" ] && [ "$t_efi" -nt "$BOOT_EFI" ]; then
+    lwarn "[stale] target/x86_64-unknown-uefi/release/loader.efi is NEWER than $BOOT_EFI - re-run with: --boot-efi $t_efi"
+fi
 
 mkdir -p "$OUT" "$WORK"
 log "[assets] $ASSETS_BIN"
@@ -458,7 +646,7 @@ rtd3_notice
 # legacy-mode local card), lenient for --family all (may target another box).
 RUN_TURING_GATE=0
 for fam in "${FAMILIES[@]}"; do
-    if [ "$fam" = "tu10x" ]; then RUN_TURING_GATE=1; fi
+    if [ "$fam" = "tu10x" ] || [ "$fam" = "tu11x" ]; then RUN_TURING_GATE=1; fi
 done
 if [ "$RUN_TURING_GATE" -eq 1 ]; then check_turing_gate "$GATE_STRICT"; fi
 
@@ -522,7 +710,8 @@ fetch_verify() { # <name> <sha> <url> [url...] -> sets FETCH_DEST on success;
 
 # Resolve the nvidia-utils source group: automatic fallback, the first
 # container that lands wins (cached file or verified download). Sets
-# UTILS_PATH + UTILS_KIND (pkg -> fw, run -> fw-run). On total failure dies
+# UTILS_PATH + UTILS_KIND (pkg -> fw, run -> fw-run) and the fw_source
+# provenance record FW_ROUTE/FW_DRIVER (issue #263). On total failure dies
 # with the all-sources report: every transport, its pinned hash, and the
 # fully-offline option (any ONE of the files).
 resolve_utils() {
@@ -538,16 +727,33 @@ resolve_utils() {
     # the highest version wins. In auto mode this leads; downloads follow.
     if { [ "${UTILS_SOURCE:-auto}" = "auto" ] || [ "${UTILS_SOURCE:-auto}" = "local" ]; }; then
         local fwdir=""
-        fwdir=$(for d in /usr/lib/firmware/nvidia/* /lib/firmware/nvidia/*                     /run/current-system/firmware/nvidia/* /var/run/current-system/firmware/nvidia/*; do
-            [ -f "$d/gsp_tu10x.bin" ] && [ -f "$d/gsp_ga10x.bin" ] && echo "$d"
+        # The extra globs cover Windows-hosted bash: the MSYS/WSL mapped
+        # DriverStore carries the same split gsp_*.bin ELFs as a Linux
+        # nvidia-utils install (Git Bash: /c/..., WSL: /mnt/c/...) - on a
+        # real Linux box they simply do not exist and the glob stays a
+        # literal the -f test rejects. This is what keeps --family working
+        # on a Windows host without a download.
+        # NB the `if` form is load-bearing: a `&& echo` chain leaves the
+        # loop's exit status nonzero when the LAST glob does not match,
+        # and pipefail + set -e then kills the whole script silently
+        # (the assignment fails) before any download is attempted.
+        fwdir=$(for d in /usr/lib/firmware/nvidia/* /lib/firmware/nvidia/*                     /run/current-system/firmware/nvidia/* /var/run/current-system/firmware/nvidia/*                     /c/Windows/System32/DriverStore/FileRepository/nv*inf_amd64_*                     /mnt/c/Windows/System32/DriverStore/FileRepository/nv*inf_amd64_*; do
+            if [ -f "$d/gsp_tu10x.bin" ] && [ -f "$d/gsp_ga10x.bin" ]; then echo "$d"; fi
         done | sort -V | tail -n1)
         if [ -n "$fwdir" ]; then
             UTILS_PATH="$fwdir"
             UTILS_KIND="local"
+            FW_ROUTE="badge"
+            # Linux nvidia-utils installs version-named the directory; a
+            # Windows DriverStore leaf does not carry the version (the
+            # badge-vs-pin ELF comparison below recovers the real answer).
+            local leaf="${fwdir##*/}"
+            case "$leaf" in [0-9]*.[0-9]*) FW_DRIVER="$leaf" ;; *) FW_DRIVER="" ;; esac
             log "[local] GSP from the installed driver: $fwdir (badge mode, version pin waived)"
+            log "fwimage source: BADGE host-driver ${FW_DRIVER:-unknown} (pin waived) - recorded in nvuu-stick.json fw_source"
             return 0
         fi
-        log "[local] no installed-driver GSP found (/usr/lib|/lib|/run/current-system)/firmware/nvidia/*/gsp_*.bin absent)"
+        log "[local] no installed-driver GSP found (/usr/lib|/lib|/run/current-system)/firmware/nvidia/*/gsp_*.bin and the Windows DriverStore are all absent)"
         [ "${UTILS_SOURCE:-auto}" = "local" ] && die "--utils-source local: no installed-driver GSP found"
     fi
     for entry in "${UTILS_SOURCES[@]}"; do
@@ -556,6 +762,10 @@ resolve_utils() {
         if fetch_verify "$name" "$sha" "$url"; then
             UTILS_PATH="$FETCH_DEST"
             UTILS_KIND="$kind"
+            FW_ROUTE="$id"
+            FW_DRIVER=""
+            [[ "$name" =~ ([0-9]{3}\.[0-9]{2}\.[0-9]{2}) ]] && FW_DRIVER="${BASH_REMATCH[1]}"
+            log "fwimage source: PINNED nvidia-utils-${FW_DRIVER:-$name} (route: $id) - recorded in nvuu-stick.json fw_source"
             return 0
         fi
         log "[fallback] $name unusable ($FAIL_KIND: $FAIL_LAST) - trying the next pinned source"
@@ -590,6 +800,10 @@ else
     die "download failed for $SRC1_NAME: no transport delivered the file (last: $FAIL_LAST).
 This is a network/client failure, not a bad pin - re-run to retry (a partial download resumes), or obtain the exact file by any means and drop it into $WORK/ (sha256 $SRC1_SHA) to build offline."
 fi
+FW_ROUTE=""
+FW_DRIVER=""
+FW_SHA_GA10X=""
+FW_SHA_TU10X=""
 resolve_utils
 
 # Remove assets from an earlier run so a root cannot end up as a half-old,
@@ -628,9 +842,50 @@ else
     assets_run fw "$UTILS_PATH" "$OUT"
 fi
 
+# fw_source provenance (issue #263): hash the staged GSP ELFs. Both routes
+# stage both ELFs, so both hashes exist for every family set.
+[ -f "$OUT/gsp_ga10x.bin" ] && FW_SHA_GA10X="$(sha256_of "$OUT/gsp_ga10x.bin")"
+[ -f "$OUT/gsp_tu10x.bin" ] && FW_SHA_TU10X="$(sha256_of "$OUT/gsp_tu10x.bin")"
+
+# Badge-mode mismatch warning (issue #263): a badge stage and a pinned
+# rebuild of the same tag may ship DIFFERENT GSP payloads, which is a
+# silent extra variable for cross-field ablations. When a hash-verified
+# pinned container is already in the work dir, extract it and compare -
+# zero downloads, seconds of zstd. Degrades to a plain warning if the
+# comparison extraction fails; never blocks the build.
+if [ "$UTILS_KIND" = "local" ]; then
+    pin_name=""; pin_kind=""; pin_route=""
+    for entry in "${UTILS_SOURCES[@]}"; do
+        IFS='|' read -r id kind name sha url <<< "$entry"
+        if [ -f "$WORK/$name" ] && [ "$(sha256_of "$WORK/$name")" = "$sha" ]; then
+            pin_name="$name"; pin_kind="$kind"; pin_route="$id"; break
+        fi
+    done
+    if [ -n "$pin_name" ]; then
+        cmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/nvuu-pin-cmp.XXXXXX")"
+        if "$ASSETS_BIN" fw "$WORK/$pin_name" "$cmp_dir" >/dev/null 2>&1 \
+           || { [ "$pin_kind" = "run" ] && "$ASSETS_BIN" fw-run "$WORK/$pin_name" "$cmp_dir" >/dev/null 2>&1; }; then
+            differ=0
+            for elf in gsp_ga10x.bin gsp_tu10x.bin; do
+                [ -f "$cmp_dir/$elf" ] || continue
+                if [ "$(sha256_of "$cmp_dir/$elf")" != "$(sha256_of "$OUT/$elf")" ]; then
+                    differ=1
+                    log "[warn] badge-staged $elf DIFFERS from the pinned extraction ($pin_name) - the same pinned tag ships a different fwimage per build host. Re-run with --utils-source ${pin_route:-arch} to reproduce the pinned asset set byte-for-byte."
+                fi
+            done
+            [ "$differ" -eq 0 ] && log "[ok] badge-staged GSP ELFs are byte-identical to the pinned extraction ($pin_name) - provenance converged"
+        else
+            log "[warn] badge mode active and the pinned container $pin_name is in the work dir, but the comparison extraction failed - provenance may differ from the pin"
+        fi
+        rm -rf "$cmp_dir"
+    fi
+fi
+
 needs_scrub=0
 for fam in "${FAMILIES[@]}"; do
-    if [ "$fam" != "tu10x" ]; then needs_scrub=1; fi
+    # Same exclusion set as the PowerShell twin: the Turing families
+    # (tu10x AND tu11x) run no scrubber step in the proven chain.
+    if [ "$fam" != "tu10x" ] && [ "$fam" != "tu11x" ]; then needs_scrub=1; fi
 done
 if [ "$needs_scrub" -eq 1 ]; then
     log "[extract] SEC2 scrubber (shared: ad102/ga102)"
@@ -641,20 +896,99 @@ fi
 expected=()
 unlock_files=()
 ga10x_sections_done=0
+
+# gsp-sections exports fwimage_<fam>.bin + fwsignature_<fam>.bin per wanted
+# signature family. The .fwimage section is family-neutral (the same tens of
+# MB get rewritten for every exported name), so only the families this build
+# serves are requested - the ga10x ELF carries ga100/ga10x/ad10x signatures,
+# the tu10x ELF tu10x/tu11x/ga100. The loader looks families up by device
+# family name, hence the ad10x->ad102 / ga10x->ga102 copies below.
+GA_SIG_FAMILIES=""
+TU_SIG_FAMILIES=""
+for fam in "${FAMILIES[@]}"; do
+    case "$fam" in
+        ga102) GA_SIG_FAMILIES="$GA_SIG_FAMILIES ga10x" ;;
+        ad102) GA_SIG_FAMILIES="$GA_SIG_FAMILIES ad10x" ;;
+        tu10x) TU_SIG_FAMILIES="$TU_SIG_FAMILIES tu10x" ;;
+        tu11x) TU_SIG_FAMILIES="$TU_SIG_FAMILIES tu11x" ;;
+    esac
+done
+# shellcheck disable=SC2086  # controlled single-word tokens, word-split on purpose
+GA_SIG_FAMILIES="${GA_SIG_FAMILIES# }"
+TU_SIG_FAMILIES="${TU_SIG_FAMILIES# }"
+
+# Resolve the proven GspRmBoot archive (Turing-shared, tu10x AND tu11x use
+# the same pinned bytes): explicit path, next to this script, reference
+# checkout, work dir, then the pinned URL. Sets PROVEN_BLOB_PATH.
+resolve_proven_blob() {
+    PROVEN_BLOB_PATH=""
+    local cand
+    for cand in "$PROVEN_BLOB" \
+                "$SCRIPT_DIR/$PROVEN_NAME" \
+                "$SCRIPT_DIR/../reference/cmp50hx-unlock/efi-unlock/blobs/$PROVEN_NAME" \
+                "$WORK/$PROVEN_NAME"; do
+        if [ -n "$cand" ] && [ -f "$cand" ]; then PROVEN_BLOB_PATH="$cand"; return 0; fi
+    done
+    # Same transport + hash gate as the pinned sources above; falls through
+    # to the not-found die with its own offline hint when every transport
+    # fails.
+    fetch_verify "$PROVEN_NAME" "$PROVEN_SRC_SHA" "${PROVEN_URLS[@]}" || true
+    PROVEN_BLOB_PATH="$WORK/$PROVEN_NAME"
+}
+
+# Slice + byte-pin check for one Turing family's gsp_boot_<fam>.bin. The
+# proven slice is byte-pinned: exactly 0x6000 bytes, de676bae... A 4 KiB v4
+# BINDATA image or the GSP ELF's first 0x6000 (c76c43b1...) must never ship.
+proven_slice() { # $1 = family
+    local fam="$1" len hash
+    resolve_proven_blob
+    local blob="$PROVEN_BLOB_PATH"
+    [ -f "$blob" ] || die "could not fetch $PROVEN_NAME from any pinned transport; drop the exact file (sha256 $PROVEN_SRC_SHA) into $WORK/ and re-run"
+    hash="$(sha256_of "$blob")"
+    [ "$hash" = "$PROVEN_SRC_SHA" ] || die "proven GspRmBoot blob mismatch: got $hash want $PROVEN_SRC_SHA ($blob) - refusing (the 128 KiB cmp50hx archive is the only accepted source; the gsp_tu10x.bin ELF is NOT it)"
+    log "[ok] proven GspRmBoot archive SHA-256 verified ($(size_of "$blob") bytes)"
+    log "[slice] first 0x6000 bytes -> gsp_boot_$fam.bin"
+    assets_run slice-proven-rm-boot "$blob" "$OUT" "$fam"
+    len="$(size_of "$OUT/gsp_boot_$fam.bin")"
+    [ "$len" -eq "$PROVEN_SLICE_LEN" ] || die "gsp_boot_$fam.bin is $len bytes, want $PROVEN_SLICE_LEN (0x6000): trimmed proven GspRmBoot slice only"
+    hash="$(sha256_of "$OUT/gsp_boot_$fam.bin")"
+    [ "$hash" = "$PROVEN_SLICE_SHA" ] || die "gsp_boot_$fam.bin hash $hash != pinned $PROVEN_SLICE_SHA"
+    log "[ok] gsp_boot_$fam.bin = 0x6000 bytes, de676bae... (proven slice, byte-identical to the fired TU106 run)"
+}
+
+write_gate_record() { # $1 = family line for gsp-gate.txt
+    {
+        echo "nv-uefi-unlocker Turing GSP gate"
+        echo "time: $(date -Is)"
+        echo "host: $(hostname)"
+        echo "family: $1"
+        echo "gate: $GSP_GATE_STATUS"
+        echo "fw-source: route=${FW_ROUTE:-unknown} driver=${FW_DRIVER:-unknown} provenance=$([ "$UTILS_KIND" = "local" ] && echo badge-pin-waived || echo pinned)"
+        echo "adapters:"
+        if [ -n "$ADAPTER_LINES" ]; then printf '%s\n' "$ADAPTER_LINES"; else echo "  (none detected on this host)"; fi
+    } > "$OUT/gsp-gate.txt"
+}
+
 for fam in "${FAMILIES[@]}"; do
     case "$fam" in
         ad102)
             log "[extract] AD102 booter / GSP boot"
             assets_run extract-ad102 "$SRC_TAR" "$OUT"
             if [ "$ga10x_sections_done" -eq 0 ]; then
-                log "[extract] fwimage / fwsignature sections (ga10x ELF)"
-                assets_run gsp-sections "$OUT/gsp_ga10x.bin" "$OUT"
+                log "[extract] fwimage / fwsignature sections (ga10x ELF: $GA_SIG_FAMILIES)"
+                # shellcheck disable=SC2086  # controlled single-word tokens
+                assets_run gsp-sections "$OUT/gsp_ga10x.bin" "$OUT" $GA_SIG_FAMILIES
                 ga10x_sections_done=1
             fi
             log "[generate] V67 AD102 four-write payload"
             assets_run generate-ad102 "$OUT/v67-ad102-four-plm.bin"
-            # gsp-sections emits the ELF section family name (ad10x); the loader
-            # looks the device family up as ad102.
+            # Naming bridge between two schemes: gsp-sections emits the ELF
+            # SECTION family name (ad10x = NVIDIA's generation-scoped
+            # signature name); the loader keys the device family as ad102
+            # (= provenance chip of the pinned booter chain, serving the
+            # whole 0x2600-0x28ff span - see loader asset_family). These
+            # copies are the whole bridge; the 10x-named exports themselves
+            # are deleted with the other intermediates below.
             cp -f "$OUT/fwimage_ad10x.bin" "$OUT/fwimage_ad102.bin"
             cp -f "$OUT/fwsignature_ad10x.bin" "$OUT/fwsignature_ad102.bin"
             expected+=(booter_load_ad102.bin gsp_boot_desc_ad102.bin gsp_boot_ad102.bin
@@ -666,8 +1000,9 @@ for fam in "${FAMILIES[@]}"; do
             log "[extract] GA102 booter / GSP boot"
             assets_run extract "$SRC_TAR" "$OUT"
             if [ "$ga10x_sections_done" -eq 0 ]; then
-                log "[extract] fwimage / fwsignature sections (ga10x ELF)"
-                assets_run gsp-sections "$OUT/gsp_ga10x.bin" "$OUT"
+                log "[extract] fwimage / fwsignature sections (ga10x ELF: $GA_SIG_FAMILIES)"
+                # shellcheck disable=SC2086  # controlled single-word tokens
+                assets_run gsp-sections "$OUT/gsp_ga10x.bin" "$OUT" $GA_SIG_FAMILIES
                 ga10x_sections_done=1
             fi
             log "[generate] V67 GA102 payload"
@@ -682,66 +1017,71 @@ for fam in "${FAMILIES[@]}"; do
         tu10x)
             log "[extract] TU102 booter (BOOT_DIRECT) / generic BL"
             assets_run extract-tu10x "$SRC_TAR" "$OUT"
-            log "[extract] fwimage / fwsignature sections (tu10x ELF)"
-            assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT"
+            log "[extract] fwimage / fwsignature sections (tu10x ELF: $TU_SIG_FAMILIES)"
+            # shellcheck disable=SC2086  # controlled single-word tokens
+            assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT" $TU_SIG_FAMILIES
             log "[generate] V67 TU10x payload"
             assets_run generate-tu10x "$OUT/v67-tu10x-four-plm.bin"
 
-            # Resolve the proven GspRmBoot archive: explicit path, next to this
-            # script, reference checkout, work dir, then the pinned URL.
-            blob=""
-            for cand in "$PROVEN_BLOB" \
-                        "$SCRIPT_DIR/$PROVEN_NAME" \
-                        "$SCRIPT_DIR/../reference/cmp50hx-unlock/efi-unlock/blobs/$PROVEN_NAME" \
-                        "$WORK/$PROVEN_NAME"; do
-                if [ -n "$cand" ] && [ -f "$cand" ]; then blob="$cand"; break; fi
-            done
-            if [ -z "$blob" ]; then
-                # Same transport + hash gate as the pinned sources above;
-                # falls through to the shared not-found die with its own
-                # offline hint when every transport fails.
-                fetch_verify "$PROVEN_NAME" "$PROVEN_SRC_SHA" "${PROVEN_URLS[@]}" || true
-                blob="$WORK/$PROVEN_NAME"
-            fi
-            [ -f "$blob" ] || die "could not fetch $PROVEN_NAME from any pinned transport; drop the exact file (sha256 $PROVEN_SRC_SHA) into $WORK/ and re-run"
-            blob_hash="$(sha256_of "$blob")"
-            [ "$blob_hash" = "$PROVEN_SRC_SHA" ] || die "proven GspRmBoot blob mismatch: got $blob_hash want $PROVEN_SRC_SHA ($blob) - refusing (the 128 KiB cmp50hx archive is the only accepted source; the gsp_tu10x.bin ELF is NOT it)"
-            log "[ok] proven GspRmBoot archive SHA-256 verified ($(size_of "$blob") bytes)"
-            log "[slice] first 0x6000 bytes -> gsp_boot_tu10x.bin"
-            assets_run slice-proven-rm-boot "$blob" "$OUT"
-
-            # The proven slice is byte-pinned: exactly 0x6000 bytes, de676bae... A
-            # 4 KiB v4 BINDATA image or the GSP ELF's first 0x6000 (c76c43b1...)
-            # must never ship.
-            boot_out="$OUT/gsp_boot_tu10x.bin"
-            len="$(size_of "$boot_out")"
-            [ "$len" -eq "$PROVEN_SLICE_LEN" ] || die "gsp_boot_tu10x.bin is $len bytes, want $PROVEN_SLICE_LEN (0x6000): trimmed proven GspRmBoot slice only"
-            boot_hash="$(sha256_of "$boot_out")"
-            [ "$boot_hash" = "$PROVEN_SLICE_SHA" ] || die "gsp_boot_tu10x.bin hash $boot_hash != pinned $PROVEN_SLICE_SHA"
-            log "[ok] gsp_boot_tu10x.bin = 0x6000 bytes, de676bae... (proven slice, byte-identical to the fired TU106 run)"
+            proven_slice tu10x
 
             expected+=(booter_load_tu10x.bin gsp_boot_desc_tu10x.bin gsp_boot_tu10x.bin
                        fwimage_tu10x.bin fwsignature_tu10x.bin sec2_bl_tu10x.bin
                        v67-tu10x-four-plm.bin)
             unlock_files+=("v67-tu10x-four-plm.bin")
-            {
-                echo "nv-uefi-unlocker Turing GSP gate"
-                echo "time: $(date -Is)"
-                echo "host: $(hostname)"
-                echo "family: tu10x"
-                echo "gate: $GSP_GATE_STATUS"
-                echo "adapters:"
-                if [ -n "$ADAPTER_LINES" ]; then printf '%s\n' "$ADAPTER_LINES"; else echo "  (none detected on this host)"; fi
-            } > "$OUT/gsp-gate.txt"
+            write_gate_record tu10x
+            ;;
+        tu11x)
+            log "[warn] TU11x route (GTX 16 series / CMP 30HX) is RE-derived and NOT"
+            log "[warn] field-proven (issue #151): die-keyed TU116 booter archive + the"
+            log "[warn] TU102 frame table with the park word re-anchored (0x7EA4 -> 0x7E9A)."
+            log "[warn] Read-back is the only verdict; a clean failure is an expected outcome."
+            log "[extract] TU116/TU117 booter (BOOT_DIRECT, die-keyed) / shared Turing BL"
+            assets_run extract-tu11x "$SRC_TAR" "$OUT"
+            log "[extract] fwimage / fwsignature sections (tu10x ELF: $TU_SIG_FAMILIES)"
+            # shellcheck disable=SC2086  # controlled single-word tokens
+            assets_run gsp-sections "$OUT/gsp_tu10x.bin" "$OUT" $TU_SIG_FAMILIES
+            log "[generate] V67 TU11x payload (RE-derived, unproven)"
+            assets_run generate-tu11x "$OUT/v67-tu11x-four-plm.bin"
+
+            # The proven GspRmBoot archive is Turing-shared (the driver
+            # generates only a TU102 one), so tu11x slices the same bytes.
+            proven_slice tu11x
+
+            expected+=(booter_load_tu11x.bin gsp_boot_desc_tu11x.bin gsp_boot_tu11x.bin
+                       fwimage_tu11x.bin fwsignature_tu11x.bin sec2_bl_tu11x.bin
+                       v67-tu11x-four-plm.bin)
+            unlock_files+=("v67-tu11x-four-plm.bin")
+            write_gate_record tu11x
             ;;
     esac
 done
 
-cp -f "$BOOT_EFI" "$OUT/BOOTX64.EFI"
-expected+=("BOOTX64.EFI")
+# ---------- intermediates off the root ----------
+# The full GSP ELFs (gsp_ga10x.bin / gsp_tu10x.bin) are extraction
+# INTERMEDIATES: gsp-sections has consumed them and the loader reads only
+# fwimage_*/fwsignature_*/booter_load_*/... from the volume root - the ELF
+# files (84 + 29 MB) would be pure dead weight on the stick.
+for elf in gsp_ga10x.bin gsp_tu10x.bin; do
+    [ -f "$OUT/$elf" ] && rm -f -- "$OUT/$elf"
+done
+# The 10x-named gsp-sections exports are the SAME class of intermediate: they
+# carry the ELF's SECTION family names (ga10x/ad10x), but the loader resolves
+# every device to a *102/tu10x/tu11x family and reads only those names - the
+# copies above are the real stick files. On a ga102+ad102 root the family-
+# neutral .fwimage section is byte-identical under every name, so leaving the
+# two 10x-named images behind cost ~85 MB of the ~189 MB layout (36b4089
+# scoped the EXPORTS but never deleted these after the copy). tu11x is NOT in
+# this list: fwimage_tu11x.bin is a genuine loader name, not an intermediate.
+for sec in fwimage_ga10x.bin fwsignature_ga10x.bin fwimage_ad10x.bin fwsignature_ad10x.bin; do
+    [ -f "$OUT/$sec" ] && rm -f -- "$OUT/$sec"
+done
 
-# Firmware only auto-boots \EFI\BOOT\BOOTX64.EFI; a flat copy of $OUT leaves the
-# executable at the root and the boot menu bounces back (issue #142).
+# Firmware only auto-boots \EFI\BOOT\BOOTX64.EFI (issue #142). Emit the real
+# path ONLY: a flat copy in $Out (the pre-#142 shape) misled stick-makers into
+# copying the executable to the volume root, where it is dead weight and reads
+# like a second loader. "Copy the contents" now yields exactly the bootable
+# shape and nothing else.
 mkdir -p "$OUT/EFI/BOOT"
 cp -f "$BOOT_EFI" "$OUT/EFI/BOOT/BOOTX64.EFI"
 
@@ -750,6 +1090,322 @@ for f in "${expected[@]}"; do
     printf '  %-28s %10s bytes\n' "$f" "$(size_of "$OUT/$f")"
 done
 printf '  %-28s %10s bytes\n' "EFI/BOOT/BOOTX64.EFI" "$(size_of "$OUT/EFI/BOOT/BOOTX64.EFI")"
+
+# ---------- confirm-gate marker offer (issue #259) ----------
+# The loader waits 30s for Space/Enter unless the armed marker sits on the
+# stick root; the marker moves the run decision to build time - which is
+# exactly what this ask offers (softmgr, issue #259). Doctrine
+# (AGENTS.deploy.md): a normal build stays UNARMED; the 30s keypress confirm
+# is the zero-write safety net for a mis-picked boot entry or a borrowed
+# machine, so the default answer, a non-tty stdin and every EOF path land on
+# "no marker written". Scope (debug vs speed): only what a stick-maker can
+# decide for the target WITHOUT symptom evidence, each defaulting to the
+# documented baseline - armed marker, quiet console, Windows chain pin,
+# ultrafast profile. Every other marker in docs/faq.md is a symptom-matched
+# diagnostic or exit valve and must not be blanket-enabled from a menu.
+MARKER_FILES=()
+
+marker_offer() {
+    # One rule for the whole ask block: any explicit marker choice
+    # (--auto-run/--quiet/--ultrafast/--chain-target) or --no-marker-prompt
+    # makes this a scripted run - no prompts; every unspecified choice takes
+    # its documented default (unarmed, plain console, no pin, no ultrafast).
+    local menu_interactive=0
+    if [ -z "$AUTO_RUN" ] && [ "$QUIET" -eq 0 ] && [ "$ULTRAFAST" -eq 0 ] \
+       && [ -z "$CHAIN_TARGET" ] && [ "$NO_MARKER_PROMPT" -eq 0 ] && [ -t 0 ]; then
+        menu_interactive=1
+    fi
+    # Config shape ask (ini default, issue #290): interactive only; scripted
+    # runs take --legacy-markers as-is. The two shapes must never mix on one
+    # stick (an ini arm plus its marker file is a boot refusal).
+    if [ "$menu_interactive" -eq 1 ]; then
+        log "[config] config shape: \\tx.ini (single file, docs/tx-ini.md) is the default;"
+        log "[config]   legacy individual marker files only matter for pre-tx.ini binaries."
+        local lans=""
+        read -r lans || lans=""
+        case "${lans,,}" in y|yes) USE_INI=0; log "[config] legacy marker layout selected" ;; esac
+    fi
+    local seconds=""
+    if [ -n "$AUTO_RUN" ]; then
+        # Explicit flag wins and skips the ask.
+        if [ "$AUTO_RUN" = "off" ]; then
+            log "[marker] auto-run not armed (--auto-run off - the 30s keypress confirm stays)"
+        elif [[ "$AUTO_RUN" =~ ^[0-9]+$ ]] && [ "$AUTO_RUN" -le 30 ]; then
+            seconds="$AUTO_RUN"
+        else
+            die "--auto-run '$AUTO_RUN' is not a countdown: use a number 0-30 (0 = no wait) or 'off'."
+        fi
+    elif [ "$menu_interactive" -eq 1 ]; then
+        # Interactive ask, same shape as the install offer below: a
+        # non-terminal stdin or any answer other than 1 falls through to
+        # the DEFAULT (unarmed), never arms on a swallowed read error.
+        log ""
+        log "[marker] confirm gate: by default the loader waits 30s for Space/Enter before the"
+        log "[marker]   transaction (timeout or any other key = ABORT, zero writes - the safety"
+        log "[marker]   net for a mis-picked boot entry or a borrowed machine). The armed marker"
+        log "[marker]   moves the run decision to build time: countdown, then auto-run; any key"
+        log "[marker]   during the countdown still aborts."
+        log "[marker]   Enter = keep the 30s keypress confirm (default, recommended)"
+        log "[marker]   1     = arm auto-run (i_know_what_i_am_doing.txt on the stick root)"
+        local ans=""
+        read -r ans || ans=""
+        if [ "$ans" = "1" ]; then
+            local secans=""
+            read -r secans || secans=""
+            secans="${secans//[[:space:]]/}"
+            if [ -z "$secans" ]; then
+                seconds=5
+            elif [[ "$secans" =~ ^[0-9]+$ ]] && [ "$secans" -le 30 ]; then
+                seconds="$secans"
+            else
+                log "[marker] '$secans' is not a countdown 0-30 - staying with the 30s keypress confirm"
+            fi
+        fi
+    fi
+    if [ -n "$seconds" ]; then
+        if [ "$USE_INI" -eq 1 ]; then
+            INI_LINES+=("i_know_what_i_am_doing = $seconds")
+            log "[ini] ARMED: i_know_what_i_am_doing = ${seconds}s countdown auto-run, any key aborts"
+            [ "$seconds" = "0" ] && log "[ini]   0 = no wait - needs loader v2.1.12-rc1 or newer (older clamps to 1s)"
+        else
+            printf '%s\n' "$seconds" > "$OUT/i_know_what_i_am_doing.txt"
+            MARKER_FILES+=("i_know_what_i_am_doing.txt")
+            log "[marker] ARMED: i_know_what_i_am_doing.txt = ${seconds}s countdown auto-run, any key aborts"
+            [ "$seconds" = "0" ] && log "[marker]   0 = no wait - needs loader v2.1.12-rc1 or newer (older clamps to 1s)"
+        fi
+    fi
+    local want_quiet=0
+    local want_fast=0
+    if [ "$QUIET" -eq 1 ] || [ "$ULTRAFAST" -eq 1 ]; then
+        # Explicit flags preset the profile and skip the ask (--ultrafast
+        # wins if both are passed - it folds quiet).
+        if [ "$ULTRAFAST" -eq 1 ]; then want_fast=1
+        else want_quiet=1; fi
+    elif [ "$menu_interactive" -eq 1 ]; then
+        if [ "$USE_INI" -eq 1 ]; then
+            # \tx.ini models output as ONE three-way key, so the ask is one
+            # three-way question (issue #290 follow-up). Ultrafast folds
+            # quiet; its first-run-debuggability caveat comes along.
+            log "[marker]   output profile: normal shows every log line on console; quiet shows"
+            log "[marker]   verdict lines only (loader.log stays full); ultrafast additionally skips"
+            log "[marker]   the diagnostic probes (faster boots, bigger log blind spots on a hang -"
+            log "[marker]   only for machines already verified over multiple rounds)."
+            local qans=""
+            read -r qans || qans=""
+            case "${qans,,}" in 1) want_quiet=1 ;; 2) want_fast=1 ;; esac
+        else
+            # Legacy marker world: two separate files, two separate asks.
+            local qans=""
+            read -r qans || qans=""
+            case "${qans,,}" in y|yes) want_quiet=1 ;; esac
+        fi
+    fi
+    if [ "$want_quiet" -eq 1 ]; then
+        if [ "$USE_INI" -eq 1 ]; then
+            INI_LINES+=("output = quiet")
+            log "[ini] quiet console enabled (output = quiet - loader.log stays full)"
+        else
+            : > "$OUT/tx-quiet.txt"
+            MARKER_FILES+=("tx-quiet.txt")
+            log "[marker] quiet console enabled (tx-quiet.txt - loader.log stays full)"
+        fi
+    elif [ "$QUIET" -eq 0 ] && [ -n "$AUTO_RUN" ] && [ "$want_fast" -eq 0 ]; then
+        log "[marker] output profile: normal (default)"
+    fi
+    # Chain-target pin (issue #204): a handoff-shape declaration, not a GPU
+    # knob - the loader falls back to the default chain order when the
+    # pinned path is missing. Menu default (Enter) keeps Linux/dual-boot
+    # targets and clean-BootOrder machines on the documented baseline. The
+    # list maps the loaders people actually pin; GRUB/shim paths are
+    # distro-relative (\EFI\<distro>\...), so those entries ask for the
+    # distro directory name. Limine is deliberately absent: its usual
+    # \EFI\BOOT\BOOTX64.EFI path is the stick's own loader and would chain
+    # back into the unlocker.
+    # Fixed-path presets double as --chain-target aliases (case-insensitive);
+    # scripted runs needing a distro loader just pass the full path.
+    # Interactive inputs fail safe: anything unparsable lands on "no pin"
+    # with a message, never on a guessed path. Explicit values fail loud.
+    local chain_path=""
+    if [ -n "$CHAIN_TARGET" ]; then
+        # Explicit flag wins and skips the ask.
+        local ct="${CHAIN_TARGET,,}"
+        if [ "$ct" = "off" ]; then
+            log "[marker] chain target not pinned (--chain-target off - default chain order)"
+        elif [ "$ct" = "windows" ]; then
+            chain_path='\EFI\Microsoft\Boot\bootmgfw.efi'
+        elif [ "$ct" = "ubuntu" ]; then
+            chain_path='\EFI\ubuntu\shimx64.efi'
+        elif [ "$ct" = "systemd" ]; then
+            chain_path='\EFI\systemd\systemd-bootx64.efi'
+        elif [[ "$CHAIN_TARGET" == \\* ]] && [ "${#CHAIN_TARGET}" -le 240 ] && [[ "$CHAIN_TARGET" != */* ]]; then
+            chain_path="$CHAIN_TARGET"
+        else
+            die "--chain-target '$CHAIN_TARGET' is neither 'off', a preset (windows | ubuntu | systemd), nor a volume-relative EFI path (leading '\', no '/', <= 240 chars - the loader ignores any other shape and falls back to the default order)."
+        fi
+    elif [ "$menu_interactive" -eq 1 ]; then
+        log "[marker]   chain-target.txt pins the handoff search (issue #204: a stale cross-disk"
+        log "[marker]   BootOrder entry can win the default resolve and chain into another disk's"
+        log "[marker]   loader). Missing path = graceful fallback to the default order."
+        log "[marker]   Enter = no pin (default chain order: Windows, then supported Linux loaders)"
+        log "[marker]   0 = Windows Boot Manager    \\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+        log "[marker]   1 = GRUB, asks distro      \\EFI\\<distro>\\grubx64.efi"
+        log "[marker]   2 = systemd-boot           \\EFI\\systemd\\systemd-bootx64.efi"
+        log "[marker]   3 = Ubuntu (shim)          \\EFI\\ubuntu\\shimx64.efi"
+        log "[marker]   4 = shim, asks distro      \\EFI\\<distro>\\shimx64.efi"
+        log "[marker]   5 = custom EFI path        (typed; e.g. \\EFI\\fedora\\grubx64.efi)"
+        local cans=""
+        read -r cans || cans=""
+        cans="${cans//[[:space:]]/}"
+        if [ "$cans" = "0" ]; then
+            chain_path='\EFI\Microsoft\Boot\bootmgfw.efi'
+        elif [ "$cans" = "2" ]; then
+            chain_path='\EFI\systemd\systemd-bootx64.efi'
+        elif [ "$cans" = "3" ]; then
+            chain_path='\EFI\ubuntu\shimx64.efi'
+        elif [ "$cans" = "1" ] || [ "$cans" = "4" ]; then
+            local kind=""
+            [ "$cans" = "1" ] && kind="grubx64.efi" || kind="shimx64.efi"
+            local dans=""
+            read -r dans || dans=""
+            dans="${dans#"${dans%%[![:space:]]*}"}"; dans="${dans%"${dans##*[![:space:]]}"}"
+            if [[ "$dans" =~ ^[A-Za-z0-9_-]{1,100}$ ]]; then
+                chain_path="\\EFI\\$dans\\$kind"
+            else
+                log "[marker] '$dans' is not a distro directory name - no pin written"
+            fi
+        elif [ "$cans" = "5" ]; then
+            local pans=""
+            read -r pans || pans=""
+            pans="${pans#"${pans%%[![:space:]]*}"}"; pans="${pans%"${pans##*[![:space:]]}"}"
+            pans="${pans#\"}"; pans="${pans%\"}"
+            if [ -n "$pans" ]; then
+                # Normalize the two paste-mistakes that would otherwise make
+                # the loader silently ignore the pin: forward slashes and a
+                # missing leading backslash.
+                pans="${pans//\//\\}"
+                [ "${pans:0:1}" = "\\" ] || pans="\\$pans"
+                if [ "${#pans}" -le 240 ] && [[ "$pans" != */* ]]; then
+                    chain_path="$pans"
+                else
+                    log "[marker] '$pans' is not a volume-relative EFI path (<= 240 chars) - no pin written"
+                fi
+            fi
+        fi
+    fi
+    if [ -n "$chain_path" ]; then
+        if [ "$USE_INI" -eq 1 ]; then
+            INI_LINES+=("chain_target = $chain_path")
+            log "[ini] chain pinned: chain_target = $chain_path"
+        else
+            printf '%s\n' "$chain_path" > "$OUT/chain-target.txt"
+            MARKER_FILES+=("chain-target.txt")
+            log "[marker] chain pinned: chain-target.txt = $chain_path"
+        fi
+    fi
+    # Ultrafast application (the ask above covers it in ini mode; legacy
+    # mode keeps its own second ask because the marker world has two files).
+    # The profile skips the diagnostic stages that make a FIRST run
+    # debuggable (M1 sampling, GOP probes, AUTH-SCAN, dumps), so its ask
+    # default stays No and the docs steer it to rebuilt sticks for machines
+    # already verified over multiple rounds (docs/faq.md).
+    if [ "$want_fast" -eq 1 ]; then
+        if [ "$USE_INI" -eq 1 ]; then
+            INI_LINES+=("output = ultrafast")
+            log "[ini] ultrafast enabled (output = ultrafast - verdict read-backs still run)"
+        else
+            : > "$OUT/tx-ultrafast.txt"
+            MARKER_FILES+=("tx-ultrafast.txt")
+            log "[marker] ultrafast enabled (tx-ultrafast.txt - verdict read-backs still run)"
+            [ "$want_quiet" -eq 1 ] && log "[marker]   ultrafast folds quiet - tx-quiet.txt alongside is redundant"
+        fi
+    fi
+    if [ "$USE_INI" -eq 1 ]; then
+        if [ "${#INI_LINES[@]}" -gt 0 ]; then
+            {
+                printf '# \\tx.ini - consolidated stick config (docs/tx-ini.md; marker files stay valid for arms not set here)\r\n'
+                printf '%s\r\n' "${INI_LINES[@]}"
+            } > "$OUT/tx.ini"
+            MARKER_FILES+=("tx.ini")
+            log "[ini] wrote tx.ini with ${#INI_LINES[@]} arm(s): ${INI_LINES[*]}"
+            # Conflict sweep: a marker file whose arm this ini sets turns the
+            # whole boot into an INI-REFUSED refusal (the loader's no-silent-
+            # precedence rule). Old sticks carry last season's markers - list
+            # the conflicting ones and offer deletion (default N; scripted
+            # runs are only warned, never delete unattended). Non-conflicting
+            # markers stay valid fallbacks by design and are left alone.
+            local conflicts=()
+            local arm_set=""
+            for _l in "${INI_LINES[@]}"; do
+                case "$_l" in
+                    i_know_what_i_am_doing*) arm_set="${arm_set}A" ;;
+                    output*) arm_set="${arm_set}O" ;;
+                    chain_target*) arm_set="${arm_set}C" ;;
+                esac
+            done
+            [[ "$arm_set" == *A* ]] && [ -f "$OUT/i_know_what_i_am_doing.txt" ] && conflicts+=("i_know_what_i_am_doing.txt")
+            [[ "$arm_set" == *O* ]] && [ -f "$OUT/tx-quiet.txt" ] && conflicts+=("tx-quiet.txt")
+            [[ "$arm_set" == *O* ]] && [ -f "$OUT/tx-ultrafast.txt" ] && conflicts+=("tx-ultrafast.txt")
+            [[ "$arm_set" == *C* ]] && [ -f "$OUT/chain-target.txt" ] && conflicts+=("chain-target.txt")
+            if [ "${#conflicts[@]}" -gt 0 ]; then
+                warn "[ini] conflicting marker file(s) on the target - an ini arm plus its marker file is a boot refusal (INI-REFUSED): ${conflicts[*]}"
+                if [ "$menu_interactive" -eq 1 ]; then
+                    local dans=""
+                    read -r dans || dans=""
+                    case "${dans,,}" in y|yes)
+                        local cf
+                        for cf in "${conflicts[@]}"; do
+                            rm -f "$OUT/$cf"
+                            log "[ini] deleted stale marker: $cf"
+                        done ;;
+                    *) warn "[ini] kept - the stick will REFUSE to boot until they are removed (fix the lines above)" ;;
+                    esac
+                else
+                    warn "[ini] scripted run - not deleting; remove them manually or the stick will REFUSE to boot (INI-REFUSED)"
+                fi
+            fi
+        else
+            log "[ini] no arms selected - no tx.ini written (all-default stick)"
+        fi
+    else
+        # Legacy shape: a leftover \tx.ini on the target may set arms the
+        # legacy markers do not (and a new-binary boot would see double-set
+        # refusals). Offer the same confirm-delete sweep, default N.
+        if [ -f "$OUT/tx.ini" ]; then
+            warn "[legacy] \\tx.ini present on the target - mixed shapes cause boot refusals (an ini arm plus its marker file double-sets the arm)"
+            if [ "$menu_interactive" -eq 1 ]; then
+                local dans=""
+                read -r dans || dans=""
+                case "${dans,,}" in y|yes)
+                    rm -f "$OUT/tx.ini"
+                    log "[legacy] deleted stale tx.ini" ;;
+                *) warn "[legacy] kept - remove it manually or a new-binary boot may REFUSE (INI-REFUSED)" ;;
+                esac
+            else
+                warn "[legacy] scripted run - not deleting; remove tx.ini manually or a new-binary boot may REFUSE"
+            fi
+        fi
+    fi
+}
+marker_offer
+
+markers_json=""
+for _m in ${MARKER_FILES[@]+"${MARKER_FILES[@]}"}; do
+    markers_json+="${markers_json:+,}\"$_m\""
+done
+
+# Layout marker: identifies a volume that already hosts THIS project's files
+# so a later run may upgrade them in place. Any other existing file is never
+# overwritten (data-safety contract; see the install offer at the end).
+# "markers" records the marker files THIS build wrote so a later handoff
+# audit starts from the layout json instead of listing the volume root.
+# "fw_source" records the GSP payload provenance (issue #263): the resolved
+# route (badge = host installed driver, version pin waived | arch | run |
+# cachyos | cachyos4), the driver version where parseable, and the staged
+# GSP ELF SHA-256s - "badge or pinned?" stays answerable after the fact.
+printf '{\n  "project": "nv-uefi-unlocker",\n  "maker": "make-usbroot.sh",\n  "families": "%s",\n  "built": "%s",\n  "markers": [%s],\n  "fw_source": {"route": %s, "driver": %s, "elf_sha256": {"gsp_ga10x.bin": %s, "gsp_tu10x.bin": %s}}\n}\n' \
+    "${FAMILIES[*]}" "$(date -Is)" "$markers_json" \
+    "$(json_str "${FW_ROUTE:-}")" "$(json_str "${FW_DRIVER:-}")" \
+    "$(json_str "${FW_SHA_GA10X:-}")" "$(json_str "${FW_SHA_TU10X:-}")" > "$OUT/nvuu-stick.json"
 
 log ""
 if mountpoint -q "$OUT" 2>/dev/null; then
@@ -773,3 +1429,267 @@ if [ "$RUN_TURING_GATE" -eq 1 ]; then
     log "README Linux note - RTD3 (DynamicPowerManagement) erases the unlock"
     log "after handoff (issue #9)."
 fi
+
+# ---------- install-target probe + one-click persistent install ----------
+# The generated layout can be copied into an EXISTING FAT32 partition so the
+# unlock does not require a dedicated USB stick every time: an internal
+# (non-removable) disk's non-boot data vfat partition is offered for a
+# persistent install, and a USB stick's vfat partition for the same copy.
+# Data-safety contract (the issue #73 ruling kept intact): this probe NEVER
+# creates, resizes, reformats or repartitions anything, NEVER touches an
+# ESP/system/boot volume, and NEVER overwrites or deletes an existing file -
+# a differing file at the target refuses the whole target, and only a
+# previous nv-uefi-unlocker layout (identified by nvuu-stick.json) may be
+# upgraded in place. A layout on an internal partition boots through the
+# firmware's ONE-TIME boot menu; no NVRAM/BootOrder entry is ever written.
+
+INTERNAL_TARGETS=()   # "mountpoint|free|size|label|devnode"
+USB_TARGETS=()
+
+human_size() { # $1 = bytes
+    awk -v b="$1" 'BEGIN {
+        if (b >= 1073741824) printf "%.1f GB", b/1073741824;
+        else if (b >= 1048576) printf "%.1f MB", b/1048576;
+        else printf "%.0f KB", b/1024 }'
+}
+
+our_marker() { # $1 = mountpoint: is this a previous nv-uefi-unlocker layout?
+    [ -f "$1/nvuu-stick.json" ] && grep -q "nv-uefi-unlocker" "$1/nvuu-stick.json" 2>/dev/null
+}
+
+install_copy() { # $1 = src root, $2 = target mountpoint -> 0 ok, 1 refused
+    local src="$1" mp="$2" f rel dest bad=0 copied=0 skipped=0 total
+    total="$(find "$src" -type f | wc -l)"
+    # Pass 1 - conflict scan: a differing existing file refuses the whole
+    # target unless nvuu-stick.json marks it as our own earlier layout.
+    local conflict=0
+    while IFS= read -r f; do
+        rel="${f#"$src"/}"
+        dest="$mp/$rel"
+        [ -e "$dest" ] || continue
+        cmp -s "$f" "$dest" && continue
+        if our_marker "$mp"; then continue; fi   # upgrade in place
+        conflict=1
+        logerr "[install]   existing: $mp/$rel"
+    done < <(find "$src" -type f)
+    if [ "$conflict" -eq 1 ]; then
+        logerr "[install] REFUSED: the target already holds different file(s) and is not a nv-uefi-unlocker layout."
+        logerr "[install] nothing was written (the tool never overwrites existing files)."
+        logerr "[install] If it is a stale copy of this tool, delete those files yourself and re-run."
+        return 1
+    fi
+    # Pass 2 - copy. Identical files are skipped (nothing rewritten).
+    while IFS= read -r f; do
+        rel="${f#"$src"/}"
+        dest="$mp/$rel"
+        if [ -e "$dest" ]; then
+            if cmp -s "$f" "$dest"; then skipped=$((skipped + 1)); continue; fi
+        fi
+        mkdir -p "$mp/$(dirname "$rel")" || return 1
+        cp -f "$f" "$dest" || {
+            logerr "[install] copy failed: $f -> $dest (target full or read-only?)"
+            return 1
+        }
+        copied=$((copied + 1))
+    done < <(find "$src" -type f)
+    # Pass 3 - read-back is the only success criterion (file domain too).
+    while IFS= read -r f; do
+        rel="${f#"$src"/}"
+        dest="$mp/$rel"
+        if ! cmp -s "$f" "$dest" || [ "$(sha256_of "$f")" != "$(sha256_of "$dest")" ]; then
+            logerr "[install] READ-BACK MISMATCH: $dest - do not boot from this copy"
+            bad=1
+        fi
+    done < <(find "$src" -type f)
+    [ "$bad" -eq 1 ] && return 1
+    # Narrow-list prune, marker-gated: intermediates that OLDER layouts
+    # shipped but this maker no longer produces - the 10x-named gsp-sections
+    # exports (byte-identical twins of the *102 images, ~85 MB on a ga102+
+    # ad102 stick) and the consumed GSP ELFs. Only ever these six names at
+    # the target root, and only after the copy verified clean; every other
+    # pre-existing file stays untouched (issue #73 contract).
+    if our_marker "$mp"; then
+        for stale in fwimage_ga10x.bin fwsignature_ga10x.bin \
+                     fwimage_ad10x.bin fwsignature_ad10x.bin \
+                     gsp_ga10x.bin gsp_tu10x.bin; do
+            if [ -f "$mp/$stale" ]; then
+                rm -f -- "$mp/$stale"
+                log "[install] pruned stale intermediate: $mp/$stale"
+            fi
+        done
+    fi
+    log "[install] done: $total files ($copied written, $skipped already identical) -> $mp (SHA-256 read-back verified)"
+    return 0
+}
+
+install_guidance() { # $1 = needed bytes
+    log "[install] no install target was picked (none found, or both offers declined)."
+    log "[install]   Internal (persistent) install: add a data FAT32 partition on an"
+    log "[install]     INTERNAL (non-USB) disk - NOT the EFI system partition, NOT any"
+    log "[install]     /boot volume (gparted/fdisk: shrink a volume, add a FAT32 one;"
+    log "[install]     500 MB is ample). This tool never creates, resizes or reformats"
+    log "[install]     partitions - it only copies files into an existing one."
+    log "[install]   USB install: any stick keeping at least $(human_size "$1") free on a"
+    log "[install]     FAT32 partition; the files are added alongside its contents."
+}
+
+install_boot_hints() {
+    log "[install] boot path: firmware ONE-TIME boot menu -> the UEFI entry for that"
+    log "[install] volume -> \\EFI\\BOOT\\BOOTX64.EFI. No NVRAM/BootOrder entry was"
+    log "[install] created; the unlock itself stays volatile by design and is replayed"
+    log "[install] at every boot."
+    log "[install] caveat: not every firmware lists internal FAT partitions in its boot"
+    log "[install] menu - the USB stick remains the universal path."
+}
+
+# Build INTERNAL_TARGETS / USB_TARGETS from lsblk. Only MOUNTED, writable
+# vfat partitions with room for the layout are offered; ESP partitions
+# (PARTTYPENAME "EFI System"), /boot*/  /efi mounts and the $OUT mount are
+# never candidates. Unmounted partitions are listed as hints, not offers
+# (installing into one would require mounting it here - too invasive).
+install_targets() { # $1 = needed bytes, $2 = excluded mountpoint
+    INTERNAL_TARGETS=()
+    USB_TARGETS=()
+    if ! have lsblk; then
+        log "[install] lsblk not found - install-target probe skipped"
+        return 0
+    fi
+    local rows
+    rows="$(lsblk -rno KNAME,RM,TYPE,FSTYPE,MOUNTPOINT,PARTTYPENAME,LABEL 2>/dev/null)" || rows=""
+    if [ -z "$rows" ]; then
+        # Distinguish "old lsblk" from "no block devices seen" (WSL2/container).
+        if lsblk -rno KNAME,TYPE,FSTYPE 2>/dev/null | grep -q .; then
+            log "[install] lsblk too old for PARTTYPENAME - cannot tell ESP from data, probe skipped"
+        else
+            log "[install] no block devices seen by lsblk (container/WSL2 host?) - probe skipped"
+        fi
+        return 0
+    fi
+    local need=$(( "$1" + 16777216 ))   # + 16 MB headroom over the layout size
+    local unmounted="" kname rm ftype mp ptype label dev is_usb free first_mp
+    while IFS=, read -r kname rm ftype mp ptype label; do
+        [ "$ftype" = "vfat" ] || continue
+        dev="/dev/$kname"
+        first_mp="${mp%%,*}"
+        if [ -z "$first_mp" ] || [ "$first_mp" = "swap" ]; then
+            unmounted+="  $dev  (not mounted - mount it first: udisksctl mount -b $dev)"$'\n'
+            continue
+        fi
+        # ESP is constitution territory (never written, not even appended to).
+        if [ "$ptype" = "EFI System" ]; then continue; fi
+        case "$first_mp" in
+            /|/boot|/boot/*|/efi|/efi/*|/bootx64efi) continue ;;   # boot volumes
+        esac
+        [ "$first_mp" = "$2" ] && continue   # the mount $OUT itself lives on
+        if ! [ -w "$first_mp" ]; then
+            unmounted+="  $dev  $first_mp (not writable by this user - try sudo or polkit mount)"$'\n'
+            continue
+        fi
+        free="$(df -B1 --output=avail "$first_mp" 2>/dev/null | tail -n1 || true)"
+        [ -n "$free" ] || continue
+        if [ "$free" -lt "$need" ]; then continue; fi
+        is_usb=0
+        if [ "$rm" = "1" ]; then is_usb=1; fi
+        if [ "$is_usb" -eq 0 ] && have udevadm && udevadm info -q property -n "$dev" 2>/dev/null | grep -q '^ID_BUS=usb'; then
+            is_usb=1
+        fi
+        local size
+        size="$(df -B1 --output=size "$first_mp" 2>/dev/null | tail -n1 || true)"
+        if [ "$is_usb" -eq 1 ]; then
+            USB_TARGETS+=("$first_mp|$free|$size|$label|$dev")
+        else
+            INTERNAL_TARGETS+=("$first_mp|$free|$size|$label|$dev")
+        fi
+    done <<< "$rows"
+    if [ -n "$unmounted" ]; then
+        log "[install] vfat partitions seen but not offered (not mounted / not writable):"
+        printf '%s' "$unmounted"
+    fi
+    return 0
+}
+
+install_offer() {
+    local needed_bytes out_mount ans n picked_entry mp free size label dev
+    local entries=()
+    # `|| true` inside the substitutions: under pipefail + set -e a failing
+    # df/du (MSYS df has no --output; a missing volume) would otherwise kill
+    # the script silently - the empty result is handled below.
+    needed_bytes="$(du -sb "$OUT" 2>/dev/null | awk '{print $1}' || true)"
+    [ -n "$needed_bytes" ] || needed_bytes="$(du -sk "$OUT" 2>/dev/null | awk '{print $1 * 1024}' || true)"
+    [ -n "$needed_bytes" ] || needed_bytes=0
+    out_mount="$(df -P --output=target "$OUT" 2>/dev/null | tail -n1 || true)"
+    log ""
+    log "[install] generated layout: $(find "$OUT" -type f | wc -l) files, $(human_size "$needed_bytes")"
+
+    # --install-to <mountpoint>: explicit non-interactive target, same
+    # eligibility checks as the probe, no menu.
+    if [ -n "$INSTALL_TO" ]; then
+        INSTALL_TO="${INSTALL_TO%/}"
+        [ -z "$INSTALL_TO" ] && INSTALL_TO="/"
+        [ "$HOST_WIN" -eq 1 ] && die "--install-to needs a real Linux mountpoint (this is a Windows-host bash)"
+        install_targets "$needed_bytes" "$out_mount"
+        picked_entry=""
+        # ${arr[@]+...} keeps bash 4.2 happy under `set -u` when empty.
+        for entry in ${INTERNAL_TARGETS[@]+"${INTERNAL_TARGETS[@]}"} ${USB_TARGETS[@]+"${USB_TARGETS[@]}"}; do
+            mp="${entry%%|*}"
+            [ "$mp" = "$INSTALL_TO" ] && picked_entry="$entry"
+        done
+        if [ -z "$picked_entry" ]; then
+            die "--install-to $INSTALL_TO is not an eligible target (mounted FAT32 with at least $(human_size "$needed_bytes") free, not ESP//boot, not the --out mount)."
+        fi
+        IFS='|' read -r mp free size label dev <<< "$picked_entry"
+        log "[install] target: $mp (label \"$label\", $(human_size "$free") free)"
+        if install_copy "$OUT" "$mp"; then install_boot_hints; fi
+        return 0
+    fi
+    [ "$NO_INSTALL_PROMPT" -eq 1 ] && { log "[install] probe skipped (--no-install-prompt)"; return 0; }
+
+    install_targets "$needed_bytes" "$out_mount"
+    if [ "${#INTERNAL_TARGETS[@]}" -eq 0 ] && [ "${#USB_TARGETS[@]}" -eq 0 ]; then
+        install_guidance "$needed_bytes"
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        log "[install] no terminal on stdin - skipping the offer (use --install-to)"
+        install_guidance "$needed_bytes"
+        return 0
+    fi
+
+    log "[install] FAT32 install-target probe (nothing already on a target is ever overwritten):"
+    picked_entry=""
+    for kind in internal usb; do
+        if [ "$kind" = "internal" ]; then
+            log "[install]   internal, non-boot data partitions (persistent install):"
+            entries=(${INTERNAL_TARGETS[@]+"${INTERNAL_TARGETS[@]}"})
+        else
+            log "[install]   USB / removable media:"
+            entries=(${USB_TARGETS[@]+"${USB_TARGETS[@]}"})
+        fi
+        [ "${#entries[@]}" -eq 0 ] && continue
+        n=1
+        for entry in "${entries[@]}"; do
+            IFS='|' read -r mp free size label dev <<< "$entry"
+            log "[install]     [$n] $mp  label=\"$label\"  $(human_size "$free") free of $(human_size "$size")  ($dev)"
+            n=$((n + 1))
+        done
+        ans=""
+        read -r ans || ans=""
+        case "$ans" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$ans" -ge 1 ] && [ "$ans" -le "${#entries[@]}" ]; then
+            picked_entry="${entries[$((ans - 1))]}"
+            break
+        fi
+    done
+    if [ -z "$picked_entry" ]; then
+        install_guidance "$needed_bytes"
+        return 0
+    fi
+    IFS='|' read -r mp free size label dev <<< "$picked_entry"
+    log "[install] target: $mp (label \"$label\", $(human_size "$free") free)"
+    if install_copy "$OUT" "$mp"; then install_boot_hints; fi
+    return 0
+}
+
+install_offer

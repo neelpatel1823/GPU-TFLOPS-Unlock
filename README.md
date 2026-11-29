@@ -47,6 +47,16 @@ During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies 
 | :---: | :---: |
 | ![Baseline Benchmark](assets/screenshots/baseline_locked_benchmark.jpg) | ![Unlocked Benchmark](assets/screenshots/unlocked_benchmark.png) |
 
+#### 3. Core Stability & Numerical Validation Soak Test
+
+To verify that lifting the speed limit does not induce mathematical calculation errors or bit flips, a continuous 45-second mixed-precision soak test was executed across dense GEMM, elementwise transforms, memory transfers, and atomic accumulations:
+
+![Stability Soak Test Proof](assets/screenshots/stability_stress_test.png)
+
+* **Operations Checked:** Over **228 Billion** floating-point calculations evaluated in real-time.
+* **Accuracy:** `errors = 0`, `mismatch = 0`, `nonfinite = 0`, `val_fail = 0`.
+* **Sustained Throughput:** Solid continuous throughput exceeding 24 TFLOPS across random matrix allocations.
+
 ---
 
 ## 📊 Expected Performance Across GPUs
@@ -77,14 +87,13 @@ During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies 
 2. Run the payload generation script for your operating system:
    * **Windows (PowerShell as Admin):**
      ```powershell
-     .\scripts\make-usbroot.ps1 -Family all -Out X:\
+     .\scripts\make-usbroot.ps1 -Family all -Out X:\ -AutoRun 5
      ```
-     *(Replace `X:\` with your USB drive letter).*
+     *(Replace `X:\` with your USB drive letter. `-AutoRun 5` automatically configures a 5-second unattended boot countdown).*
    * **Linux:**
      ```bash
      bash ./scripts/make-usbroot.sh --family all --out /media/usb
      ```
-3. To enable automatic 5-second countdown boot without needing keyboard input, place an `i_know_what_i_am_doing.txt` file in the root of the USB drive containing the number `5`.
 
 ### 3. Motherboard Settings
 1. Restart your PC and enter BIOS (typically by tapping `Del` or `F2`).
@@ -95,17 +104,55 @@ During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies 
 1. Tap your motherboard's boot menu key on startup (`F12` for Gigabyte, `F8` for ASUS, `F11` for MSI/ASRock).
 2. Select your USB drive prefixed with **`UEFI:`**.
 3. Allow the tool to initialize the registers and chainload into your operating system.
-4. Once booted into Windows, simply double-click the 1-click runner:
-   ```cmd
-   Run_Benchmark.bat
-   ```
-   *(Or run `scripts\run_benchmark.bat`). The script automatically detects your installed Python environment, checks for PyTorch/CUDA, and benchmarks your GPU with zero manual configuration required.*
+4. Once booted into Windows, simply double-click any of the 1-click runners:
+   * **Core Tensor Verification Benchmark:**
+     ```cmd
+     Run_Benchmark.bat
+     ```
+     *(Automatically detects your Python environment, checks PyTorch CUDA availability, and benchmarks GEMM across matrix sizes).*
+   * **Real-Time Clocks, Temperature & Power Telemetry:**
+     ```cmd
+     Run_Telemetry_Benchmark.bat
+     ```
+     *(Monitors real-time GPU SM core clocks in MHz, temperatures in °C, and active power draw alongside FP16, BF16, TF32, and FP32 throughput with relative error accuracy verification).*
+   * **Long-Term Stability Soak Test:**
+     ```cmd
+     Run_Stability_Test.bat
+     ```
+     *(Executes a continuous mixed-stress soak test across GEMM, MEMCPY, ELEMENTWISE, and ATOMIC operations to confirm zero numerical errors under sustained load).*
 
-5. (Optional) Run the Core Stability & Stress Soak Test:
+---
+
+## ⚡ Power Management & Preventing Idle Relock (Runtime D3)
+
+On certain systems (particularly laptops, hybrid graphics setups, and motherboards with Modern Standby), Windows or Linux runtime power management may put an idle GPU into deep sleep (`D3cold` / `_PR3` rail gating). Because register overrides exist in volatile SRAM, power gating the GPU will clear the registers and revert to stock speeds.
+
+### How to Keep the Unlock Active All Day:
+* **Windows:**
+  Double-click the 1-click helper in the `tools` folder:
+  ```cmd
+  tools\Disable_Runtime_Power_Management_RTD3.bat
+  ```
+  *(This sets `EnableRuntimePowerManagement = 0` in the display adapter registry, preventing the OS from cutting power to the GPU while the machine is awake. Safe, reversible, and requires no driver reinstallation).*
+* **Linux:**
+  Run the companion script:
+  ```bash
+  sudo bash tools/disable-rtd3.sh
+  ```
+
+---
+
+## 🖥️ Turing Architecture Setup (RTX 20 Series & GTX 16 Series)
+
+For NVIDIA RTX 2060 / 2070 / 2080 and GTX 1650 / 1660 series on Windows:
+The legacy display driver requires **GSP Firmware Mode** enabled to prevent driver timeouts (TDR crashes) when booting with unlocked registers:
+1. Before booting via USB, double-click:
    ```cmd
-   Run_Stability_Test.bat
+   tools\Enable_Turing_GSP_Mode.bat
    ```
-   *(Or run `scripts\run_stability_test.bat`). This executes a continuous mixed-stress soak test (GEMM, MEMCPY, ELEMENTWISE, ATOMIC) to confirm rock-solid hardware stability and zero numerical calculation errors under sustained load.*
+2. Restart your computer and boot using the USB drive. *(Ada Lovelace RTX 40 series and Ampere RTX 30 series do not require this step).*
+
+---
 
 ---
 

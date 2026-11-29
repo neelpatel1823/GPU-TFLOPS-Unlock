@@ -12,6 +12,7 @@ benchmark_env/
 # Local benchmark output data
 scripts/baseline_results.json
 scripts/post_unlock_results.json
+scripts/telemetry_results.json
 *.log
 
 # OS artifacts
