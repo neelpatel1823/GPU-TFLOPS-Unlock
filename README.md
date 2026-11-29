@@ -31,13 +31,20 @@ Below are the verified results measured directly on an **NVIDIA GeForce RTX 3050
 
 *(Note: Standard FP32 math stays flat, proving that only the Tensor Core speed limit was lifted).*
 
-### Evidence & Terminal Output
+### Evidence & Step-by-Step Proof
 
-#### Unlocked Performance Verification:
-![Unlocked Benchmark](assets/screenshots/unlocked_benchmark.png)
+#### 1. Hardware Bootloader Execution (UEFI Phase)
+During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies the GPU device ID (`10de:2582` GA107), executes the signed booter sequence, and configures the speed selectors:
 
-#### Baseline Stock Benchmark:
-![Baseline Benchmark](assets/screenshots/baseline_locked_benchmark.jpg)
+| UEFI Safety Confirmation Screen | Exploit Transaction & Register Writing |
+| :---: | :---: |
+| ![UEFI Confirmation](assets/screenshots/uefi_boot_confirm.jpg) | ![UEFI Executing](assets/screenshots/uefi_boot_executing.jpg) |
+
+#### 2. PyTorch CUDA GEMM Benchmark (Before vs. After)
+
+| Stock Baseline (~19.1 TFLOPS) | **Unlocked Speed (~34.8 TFLOPS / +82.5%)** |
+| :---: | :---: |
+| ![Baseline Benchmark](assets/screenshots/baseline_locked_benchmark.jpg) | ![Unlocked Benchmark](assets/screenshots/unlocked_benchmark.png) |
 
 ---
 
