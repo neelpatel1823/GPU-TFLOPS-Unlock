@@ -4,19 +4,15 @@ A comprehensive guide and verification toolkit for benchmarking and running pre-
 
 ---
 
-## 📌 Overview
+## Overview
 
 Consumer NVIDIA GeForce graphics cards are configured with stock instruction limits on dense matrix multiplication (GEMM) operations. Through open-source UEFI pre-driver research and community GPU firmware analysis, these speed-selector registers can be configured at boot time in volatile memory to allow the hardware to run at full mathematical throughput.
 
-This repository provides:
-1. **Automated Setup Scripts:** Quick creation of a FAT32 UEFI boot drive.
-2. **PyTorch Benchmarking Tools:** Accurate, reproducible TFLOPS measurement scripts for FP16, BF16, and FP32.
-3. **Core Stability & Stress Soak Test:** Multi-operation soak testing (GEMM, ELEMENTWISE, MEMCPY, MEMSET, TRANSPOSE, ATOMIC) with numerical detector validation (NaN, Inf, and mismatch detection).
-4. **Hardware Documentation:** Architecture compatibility notes, expected performance gains, and safety guidelines.
+[1. Verified Hardware Benchmark](#1-verified-hardware-benchmark) · [2. Expected Performance](#2-expected-performance) · [3. Step-by-Step Universal Setup](#3-step-by-step-universal-setup) · [4. Power Management](#4-power-management) · [5. Turing Architecture Setup](#5-turing-architecture-setup) · [6. Safety & Reversibility](#6-safety--reversibility)
 
 ---
 
-## 🚀 Verified Hardware Benchmark (RTX 3050 8GB)
+## 1. Verified Hardware Benchmark
 
 Below are the verified results measured directly on an **NVIDIA GeForce RTX 3050 8GB** (Ampere GA107) before and after booting the pre-driver configuration:
 
@@ -59,7 +55,7 @@ To verify that lifting the speed limit does not induce mathematical calculation 
 
 ---
 
-## 📊 Expected Performance Across GPUs
+## 2. Expected Performance
 
 | GPU Model | Generation | Stock FP16/BF16 | Target Unlocked FP16/BF16 | Estimated Throughput Gain |
 | :--- | :--- | :--- | :--- | :--- |
@@ -75,7 +71,7 @@ To verify that lifting the speed limit does not induce mathematical calculation 
 
 ---
 
-## 🛠️ Step-by-Step Universal Setup
+## 3. Step-by-Step Universal Setup
 
 ### 1. Requirements
 * A computer with an NVIDIA RTX 20, 30, or 40 series GPU.
@@ -123,7 +119,7 @@ To verify that lifting the speed limit does not induce mathematical calculation 
 
 ---
 
-## ⚡ Power Management & Preventing Idle Relock (Runtime D3)
+## 4. Power Management
 
 On certain systems (particularly laptops, hybrid graphics setups, and motherboards with Modern Standby), Windows or Linux runtime power management may put an idle GPU into deep sleep (`D3cold` / `_PR3` rail gating). Because register overrides exist in volatile SRAM, power gating the GPU will clear the registers and revert to stock speeds.
 
@@ -142,7 +138,7 @@ On certain systems (particularly laptops, hybrid graphics setups, and motherboar
 
 ---
 
-## 🖥️ Turing Architecture Setup (RTX 20 Series & GTX 16 Series)
+## 5. Turing Architecture Setup
 
 For NVIDIA RTX 2060 / 2070 / 2080 and GTX 1650 / 1660 series on Windows:
 The legacy display driver requires **GSP Firmware Mode** enabled to prevent driver timeouts (TDR crashes) when booting with unlocked registers:
@@ -154,20 +150,8 @@ The legacy display driver requires **GSP Firmware Mode** enabled to prevent driv
 
 ---
 
----
-
-## 🔒 Safety & Reversibility
+## 6. Safety & Reversibility
 
 * **Zero VBIOS Risk:** The tool never writes to or flashes the physical EEPROM firmware of your graphics card.
 * **100% Volatile:** All configuration changes exist only in volatile GPU memory during that boot session.
 * **Instant Reversion:** Shutting down or booting normally without selecting the USB restores 100% factory default settings.
-
----
-
-## 📜 Credits & Acknowledgments
-This repository is an educational benchmark and deployment kit based on community GPU firmware research and open-source contributors in the local AI and deep learning community.
-
----
-
-## ⚖️ License
-Distributed under the MIT License. See `LICENSE` for details.
