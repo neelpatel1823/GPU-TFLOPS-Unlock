@@ -79,17 +79,30 @@ To verify that lifting the speed limit does not induce mathematical calculation 
 * Motherboard configured to boot in **UEFI mode**.
 
 ### 2. Prepare the USB Drive
-1. Insert your FAT32 USB drive.
-2. Run the payload generation script for your operating system:
-   * **Windows (PowerShell as Admin):**
-     ```powershell
-     .\scripts\make-usbroot.ps1 -Family all -Out X:\ -AutoRun 5
+Insert your FAT32 USB drive, then choose either setup method:
+
+* **Method A (Fastest — 1-Click Drag & Drop):**
+  1. Download **`GPU-Unlock-Prebuilt-USB-All-GPUs.zip`** from the [v1.0.0 Releases](https://github.com/neelpatel1823/GPU-TFLOPS-Unlock/releases/tag/v1.0.0).
+  2. Extract all files directly onto the root of your USB drive (e.g. `X:\`):
+     ```text
+     X:\
+     ├── EFI\BOOT\BOOTX64.EFI
+     ├── tx.ini
+     ├── booter_load_*.bin
+     └── fwimage_*.bin
      ```
-     *(Replace `X:\` with your USB drive letter. `-AutoRun 5` automatically configures a 5-second unattended boot countdown).*
-   * **Linux:**
-     ```bash
-     bash ./scripts/make-usbroot.sh --family all --out /media/usb
-     ```
+     *(Pre-configured with universal payloads for Turing, Ampere, and Ada Lovelace + automated 5-second boot countdown).*
+
+* **Method B (Build Locally via Script):**
+  * **Windows (PowerShell as Admin):**
+    ```powershell
+    .\scripts\make-usbroot.ps1 -Family all -Out X:\ -AutoRun 5
+    ```
+    *(Replace `X:\` with your USB drive letter).*
+  * **Linux:**
+    ```bash
+    bash ./scripts/make-usbroot.sh --family all --out /media/usb
+    ```
 
 ### 3. Motherboard Settings
 1. Restart your PC and enter BIOS (typically by tapping `Del` or `F2`).
