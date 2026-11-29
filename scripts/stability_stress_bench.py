@@ -1,8 +1,10 @@
 import time
 import math
 import random
-import torch
 import sys
+import warnings
+warnings.filterwarnings("ignore", category=UserWarning)
+import torch
 
 def run_stability_benchmark(target_duration_s=45):
     if not torch.cuda.is_available():

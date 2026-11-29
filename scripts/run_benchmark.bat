@@ -1,8 +1,75 @@
 @echo off
-title RTX 3050 Tensor Core Verification Benchmark
+setlocal enabledelayedexpansion
+title GPU Tensor Core Verification Benchmark
+
 echo ========================================================
-echo Running RTX 3050 Tensor Core Verification Benchmark...
+echo   GPU Tensor Core Verification Benchmark
 echo ========================================================
-call "C:\Users\Neel Patel\.gemini\antigravity\scratch\benchmark_env\Scripts\python.exe" "C:\Users\Neel Patel\.gemini\antigravity\brain\6b798839-f2ac-4ff7-ad38-4448906a95b1\scratch\verify_unlock.py"
+echo.
+
+:: 1. Search for Python executable
+set "PYTHON_CMD="
+
+:: Check local virtual environments first (relative to script location)
+if exist "%~dp0..\..\benchmark_env\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0..\..\benchmark_env\Scripts\python.exe"
+) else if exist "%~dp0..\benchmark_env\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0..\benchmark_env\Scripts\python.exe"
+) else if exist "%~dp0..\venv\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0..\venv\Scripts\python.exe"
+) else if exist "%~dp0..\.venv\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0..\.venv\Scripts\python.exe"
+) else if exist "%~dp0benchmark_env\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0benchmark_env\Scripts\python.exe"
+) else if exist "%~dp0venv\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0venv\Scripts\python.exe"
+) else if exist "%~dp0.venv\Scripts\python.exe" (
+    set "PYTHON_CMD=%~dp0.venv\Scripts\python.exe"
+)
+
+:: If not in a local virtual environment, check system PATH
+if "%PYTHON_CMD%"=="" (
+    where python >nul 2>&1
+    if not errorlevel 1 (
+        set "PYTHON_CMD=python"
+    ) else (
+        where py >nul 2>&1
+        if not errorlevel 1 (
+            set "PYTHON_CMD=py"
+        )
+    )
+)
+
+:: Check if Python was found
+if "%PYTHON_CMD%"=="" (
+    echo [ERROR] Python was not found on your system!
+    echo Please install Python 3.10+ from https://www.python.org/
+    echo and ensure "Add Python to PATH" is checked during installation.
+    echo.
+    pause
+    exit /b 1
+)
+
+:: 2. Verify PyTorch is installed
+"%PYTHON_CMD%" -c "import torch" >nul 2>&1
+if errorlevel 1 (
+    echo [INFO] PyTorch is not yet installed in your Python environment.
+    echo Installing PyTorch with CUDA support automatically...
+    echo.
+    "%PYTHON_CMD%" -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+    if errorlevel 1 (
+        echo [ERROR] Failed to install PyTorch automatically.
+        echo Please manually run: pip install torch --index-url https://download.pytorch.org/whl/cu121
+        echo.
+        pause
+        exit /b 1
+    )
+)
+
+:: 3. Run the benchmark verification script
+echo [INFO] Running benchmark on your GPU...
+echo.
+"%PYTHON_CMD%" "%~dp0verify_unlock.py"
+
 echo.
 pause

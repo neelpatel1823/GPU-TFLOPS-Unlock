@@ -95,16 +95,17 @@ During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies 
 1. Tap your motherboard's boot menu key on startup (`F12` for Gigabyte, `F8` for ASUS, `F11` for MSI/ASRock).
 2. Select your USB drive prefixed with **`UEFI:`**.
 3. Allow the tool to initialize the registers and chainload into your operating system.
-4. Once booted, run the verification script:
+4. Once booted into Windows, simply double-click the 1-click runner:
    ```cmd
-   scripts\run_benchmark.bat
+   Run_Benchmark.bat
    ```
+   *(Or run `scripts\run_benchmark.bat`). The script automatically detects your installed Python environment, checks for PyTorch/CUDA, and benchmarks your GPU with zero manual configuration required.*
 
 5. (Optional) Run the Core Stability & Stress Soak Test:
    ```cmd
-   scripts\run_stability_test.bat
+   Run_Stability_Test.bat
    ```
-   This executes a continuous mixed-stress soak test (GEMM, MEMCPY, ELEMENTWISE, ATOMIC) to confirm rock-solid hardware stability and zero numerical calculation errors under sustained load.
+   *(Or run `scripts\run_stability_test.bat`). This executes a continuous mixed-stress soak test (GEMM, MEMCPY, ELEMENTWISE, ATOMIC) to confirm rock-solid hardware stability and zero numerical calculation errors under sustained load.*
 
 ---
 

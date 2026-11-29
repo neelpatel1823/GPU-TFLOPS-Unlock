@@ -1,0 +1,20 @@
+# Python & environment
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv/
+benchmark_env/
+
+# Local benchmark output data
+scripts/baseline_results.json
+scripts/post_unlock_results.json
+*.log
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini

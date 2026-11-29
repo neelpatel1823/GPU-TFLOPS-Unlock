@@ -1,3 +1,4 @@
+import os
 import time
 import json
 import sys
@@ -77,7 +78,7 @@ def main():
 
     print("-" * 75)
     
-    output_json = "C:/Users/Neel Patel/.gemini/antigravity/scratch/baseline_results.json"
+    output_json = os.path.join(os.path.dirname(os.path.abspath(__file__)), "baseline_results.json")
     with open(output_json, "w") as f:
         json.dump(results, f, indent=2)
     print(f"Results saved to {output_json}")
