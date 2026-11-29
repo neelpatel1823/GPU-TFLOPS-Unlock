@@ -6,7 +6,7 @@ A comprehensive guide and verification toolkit for benchmarking and running pre-
 
 ## 📌 Overview
 
-Consumer NVIDIA GeForce graphics cards are configured with stock instruction limits on dense matrix multiplication (GEMM) operations. Through open-source UEFI pre-driver research (originating from projects like `physicsdolphin/nv-uefi-unlocker` and `Zagitta/gpu-unlock`), these speed-selector registers can be configured at boot time in volatile memory to allow the hardware to run at full mathematical throughput.
+Consumer NVIDIA GeForce graphics cards are configured with stock instruction limits on dense matrix multiplication (GEMM) operations. Through open-source UEFI pre-driver research and community GPU firmware analysis, these speed-selector registers can be configured at boot time in volatile memory to allow the hardware to run at full mathematical throughput.
 
 This repository provides:
 1. **Automated Setup Scripts:** Quick creation of a FAT32 UEFI boot drive.
@@ -110,10 +110,7 @@ During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies 
 ---
 
 ## 📜 Credits & Acknowledgments
-This repository is an educational benchmark and deployment kit based on open-source research pioneered by:
-* `physicsdolphin/nv-uefi-unlocker`
-* `Zagitta/gpu-unlock`
-* Open-source contributors in the local AI and deep learning community.
+This repository is an educational benchmark and deployment kit based on community GPU firmware research and open-source contributors in the local AI and deep learning community.
 
 ---
 
