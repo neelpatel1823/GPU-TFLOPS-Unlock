@@ -11,7 +11,8 @@ Consumer NVIDIA GeForce graphics cards are configured with stock instruction lim
 This repository provides:
 1. **Automated Setup Scripts:** Quick creation of a FAT32 UEFI boot drive.
 2. **PyTorch Benchmarking Tools:** Accurate, reproducible TFLOPS measurement scripts for FP16, BF16, and FP32.
-3. **Hardware Documentation:** Architecture compatibility notes, expected performance gains, and safety guidelines.
+3. **Core Stability & Stress Soak Test:** Multi-operation soak testing (GEMM, ELEMENTWISE, MEMCPY, MEMSET, TRANSPOSE, ATOMIC) with numerical detector validation (NaN, Inf, and mismatch detection).
+4. **Hardware Documentation:** Architecture compatibility notes, expected performance gains, and safety guidelines.
 
 ---
 
@@ -98,6 +99,12 @@ During early boot, the UEFI pre-driver utility enumerates the PCI bus, verifies 
    ```cmd
    scripts\run_benchmark.bat
    ```
+
+5. (Optional) Run the Core Stability & Stress Soak Test:
+   ```cmd
+   scripts\run_stability_test.bat
+   ```
+   This executes a continuous mixed-stress soak test (GEMM, MEMCPY, ELEMENTWISE, ATOMIC) to confirm rock-solid hardware stability and zero numerical calculation errors under sustained load.
 
 ---
 
